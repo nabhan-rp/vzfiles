@@ -254,6 +254,43 @@ export const UI_COPY = {
       nextPage: 'Berikutnya',
       pageInfo: 'Halaman',
     },
+    vaultManager: {
+      isolationNote:
+        'Pohon folder terisolasi khusus untuk User Hash aktif ini. Beralih ke Hash lain otomatis mengganti daftar folder.',
+      openDefaultFolder: 'Buka Folder Bawaan',
+      uploadHereBtn: 'Unggah di Sini',
+      sidebarTitle: 'Struktur Folder',
+      newFolderBtn: 'Folder Baru',
+      parentFolderLabel: 'Folder Induk',
+      rootFolderName: 'Root (/)',
+      folderNameLabel: 'Nama Folder / Subfolder',
+      folderNamePlaceholder: 'mis. arsip-2026 atau acara/foto',
+      createFolderHint:
+        'Tersimpan di akun Anda dan otomatis dibuat di VikingFile saat berkas pertama diunggah ke folder ini.',
+      invalidFolderName: 'Nama path folder tidak valid. Hindari titik ganda (..) atau karakter kontrol.',
+      createFolderSubmit: 'Buat Folder',
+      allFoldersLabel: 'Semua Folder',
+      defaultMarker: 'bawaan',
+      confirmRemoveShort: 'Hapus?',
+      removeFolderShortcut: 'Hapus pintasan folder ini dari daftar Brankas',
+      manualPathLabel: 'Buka Path Manual',
+      manualPathPlaceholder: 'vz-files/subfolder',
+      manualPathOpenBtn: 'Buka',
+      manualPathHint: 'Daftarkan path folder yang dibuat langsung di vikingfile.com.',
+      searchPlaceholder: 'Cari nama file, hash, atau folder...',
+      uploadDrawerTitle: 'Unggah Langsung ke Folder',
+      uploadDropHint: 'Tarik & lepas berkas di sini atau klik untuk memilih berkas',
+      uploadSuccessPrefix: 'Berhasil diunggah:',
+      subfoldersHeading: 'Subfolder',
+      noSearchMatch: 'Tidak ada berkas yang cocok',
+      noSearchMatchHint: 'Coba ubah kata kunci pencarian Anda atau periksa folder lain di sisi kiri.',
+      noDirectFilesOnlySubfolders: 'Tidak ada berkas langsung di folder ini',
+      openSubfolderHint: 'Pilih salah satu subfolder di atas untuk melihat berkas di dalamnya.',
+      emptyFolderActionHint:
+        'Belum ada berkas pada folder ini. Unggah berkas langsung ke folder ini atau buka path folder lain di sisi kiri.',
+      deletingShort: 'Menghapus...',
+      confirmDeleteFileBtn: 'Hapus Permanen?',
+    },
     attribution: {
       heading: 'Kredit Infrastruktur & Naungan Ekosistem',
       vikingTitle: 'Didukung oleh VikingFiles (Khusus file.vz.gay / files.vz.gay)',
@@ -264,6 +301,20 @@ export const UI_COPY = {
       globalDesc:
         'Ekosistem vz.gay (termasuk VZ Files) dan jajanserver.com berada dalam satu naungan resmi galbay (PT Galeri Langkah Bahagia Yuwana).',
       globalCta: 'Kunjungi jajanserver.com',
+      upcomingHeading: 'Ekosistem Mendatang · Segera Hadir',
+      upcomingSub:
+        'VZ Files dirancang tetap ringan untuk transfer cepat harian. Kebutuhan distribusi multi-mirror dan media hosting tingkat lanjut sedang disiapkan dalam layanan terpisah di ekosistem vz.gay.',
+      upcomingDirectoryCta: 'Lihat Semua Layanan Mendatang',
+      vzSharesMeta: 'shares.vz.gay · share.vz.gay · Dalam Pengembangan',
+      vzSharesTitle: 'VZ Shares — Distribusi Multi-Mirror & Cron Link Checker',
+      vzSharesDesc:
+        'Layanan berbagi berkas multi-mirror yang menyebarkan file ke puluhan hingga ratusan endpoint hosting publik secara paralel, dilengkapi penjadwalan pemeriksaan otomatis untuk mendeteksi tautan mati.',
+      vzSharesCta: 'Info VZ Shares',
+      vzMediaMeta: 'media.vz.gay · Segera Hadir',
+      vzMediaTitle: 'VZ Media — Hosting & Streaming Media Tingkat Lanjut',
+      vzMediaDesc:
+        'Platform lanjutan untuk penyimpanan aset media, galeri streaming, dan pemrosesan distribusi konten berkapasitas besar di bawah naungan ekosistem vz.gay.',
+      vzMediaCta: 'Info VZ Media',
     },
     legalModal: {
       title: 'Ketentuan Layanan & Kebijakan Privasi',
@@ -313,6 +364,45 @@ export const UI_COPY = {
       title: 'Catatan Rilis VZ Files',
       versionSelectorLabel: 'Pilih versi rilis',
       releases: [
+        {
+          version: 'v1.2.0',
+          releaseDate: '8 Des 2026',
+          releaseLabel: 'File Manager Folder Tree Brankas SSO',
+          intro:
+            'Pembaruan ini memperbaiki tampilan berkas di subfolder pada Brankas SSO, menghadirkan File Manager dengan pohon folder terisolasi per User Hash, mempercepat relay unggahan besar, serta menampilkan info layanan mendatang VZ Shares & VZ Media.',
+          sections: [
+            {
+              heading: 'Perbaikan & File Manager Brankas SSO',
+              items: [
+                {
+                  title: 'Tampilan Semua Folder & Pohon Folder Bersarang',
+                  desc: 'Berkas yang tersimpan di dalam subfolder (seperti vz-files/acara-2024) kini langsung tampil melalui tampilan Semua Folder, lengkap dengan sidebar pohon folder, breadcrumb navigasi, dan kartu subfolder yang bisa diklik.',
+                },
+                {
+                  title: 'Isolasi Ketat Antar Profil User Hash',
+                  desc: 'Setiap User Hash memiliki daftar folder sendiri yang tersinkronisasi ke akun VZ SSO Anda. Saat beralih ke User Hash lain, tampilan pohon folder dan berkas langsung terganti sepenuhnya tanpa menyisakan folder dari akun lain.',
+                },
+                {
+                  title: 'Buat Folder, Unggah Langsung & Input Path Manual',
+                  desc: 'Tambahkan folder atau subfolder baru, unggah berkas langsung ke folder aktif dengan bilah progres, atau buka path folder yang dibuat langsung di vikingfile.com secara instan.',
+                },
+              ],
+            },
+            {
+              heading: 'Peningkatan Performa & Ekosistem',
+              items: [
+                {
+                  title: 'Relay Unggahan Streaming Tanpa Penyangga Berlebih',
+                  desc: 'Penerusan potongan unggahan berkas besar kini mengalir langsung untuk penggunaan memori yang jauh lebih hemat dan stabil.',
+                },
+                {
+                  title: 'Info Layanan Mendatang (VZ Shares & VZ Media)',
+                  desc: 'Menambahkan informasi dan tautan direktori untuk layanan generasi berikutnya VZ Shares (multi-mirror & cron link checker) dan VZ Media di vz.gay/services/upcoming.',
+                },
+              ],
+            },
+          ],
+        },
         {
           version: 'v1.1.0',
           releaseDate: '26 Nov 2026',
@@ -458,7 +548,7 @@ export const UI_COPY = {
       searchLink: 'VZ Search',
       tosLink: 'Ketentuan Layanan',
       privacyLink: 'Kebijakan Privasi',
-      changelogLink: 'v1.1.0 · Catatan Rilis',
+      changelogLink: 'v1.2.0 · Catatan Rilis',
       vikingSponsor: 'Didukung oleh VikingFiles',
       globalSponsor: 'jajanserver.com (galbay)',
     },
@@ -716,6 +806,43 @@ export const UI_COPY = {
       nextPage: 'Next',
       pageInfo: 'Page',
     },
+    vaultManager: {
+      isolationNote:
+        'Folder tree is strictly scoped to this active User Hash. Switching hashes immediately replaces the entire folder view.',
+      openDefaultFolder: 'Open Default Folder',
+      uploadHereBtn: 'Upload Here',
+      sidebarTitle: 'Folder Tree',
+      newFolderBtn: 'New Folder',
+      parentFolderLabel: 'Parent Folder',
+      rootFolderName: 'Root (/)',
+      folderNameLabel: 'Folder / Subfolder Name',
+      folderNamePlaceholder: 'e.g. archive-2026 or events/photos',
+      createFolderHint:
+        'Saved to your account and automatically created on VikingFile when the first file is uploaded into it.',
+      invalidFolderName: 'Invalid folder path. Avoid double dots (..) or control characters.',
+      createFolderSubmit: 'Create Folder',
+      allFoldersLabel: 'All Folders',
+      defaultMarker: 'default',
+      confirmRemoveShort: 'Remove?',
+      removeFolderShortcut: 'Remove this folder shortcut from your Vault list',
+      manualPathLabel: 'Open Manual Path',
+      manualPathPlaceholder: 'vz-files/subfolder',
+      manualPathOpenBtn: 'Open',
+      manualPathHint: 'Register a folder path created directly on vikingfile.com.',
+      searchPlaceholder: 'Search filename, hash, or folder...',
+      uploadDrawerTitle: 'Direct Upload to Folder',
+      uploadDropHint: 'Drag & drop a file here or click to choose a file',
+      uploadSuccessPrefix: 'Uploaded:',
+      subfoldersHeading: 'Subfolders',
+      noSearchMatch: 'No matching files',
+      noSearchMatchHint: 'Try adjusting your search query or browse another folder on the left.',
+      noDirectFilesOnlySubfolders: 'No direct files in this folder',
+      openSubfolderHint: 'Select one of the subfolders above to inspect the files inside.',
+      emptyFolderActionHint:
+        'No files found in this folder yet. Upload directly into this folder or open another path from the sidebar.',
+      deletingShort: 'Deleting...',
+      confirmDeleteFileBtn: 'Delete Forever?',
+    },
     attribution: {
       heading: 'Infrastructure Credit & Corporate Umbrella',
       vikingTitle: 'Powered by VikingFiles (Exclusively on file.vz.gay / files.vz.gay)',
@@ -726,6 +853,20 @@ export const UI_COPY = {
       globalDesc:
         'The vz.gay ecosystem (including VZ Files) and jajanserver.com operate together under galbay (PT Galeri Langkah Bahagia Yuwana).',
       globalCta: 'Visit jajanserver.com',
+      upcomingHeading: 'Upcoming Ecosystem · Coming Soon',
+      upcomingSub:
+        'VZ Files stays lightweight for fast everyday transfers. Advanced multi-mirror distribution and managed media hosting are being built as dedicated platforms in the vz.gay ecosystem.',
+      upcomingDirectoryCta: 'Explore Upcoming Services',
+      vzSharesMeta: 'shares.vz.gay · share.vz.gay · Under Development',
+      vzSharesTitle: 'VZ Shares — Multi-Mirror Sharing & Cron Link Checker',
+      vzSharesDesc:
+        'Multi-mirror file distribution across dozens to hundreds of public hosting endpoints in parallel, equipped with scheduled automated link checking to detect dead mirrors.',
+      vzSharesCta: 'VZ Shares Info',
+      vzMediaMeta: 'media.vz.gay · Coming Soon',
+      vzMediaTitle: 'VZ Media — Advanced Media Hosting & Streaming',
+      vzMediaDesc:
+        'Next-generation platform for high-capacity media asset hosting, streaming delivery, and managed content workflows within the vz.gay ecosystem.',
+      vzMediaCta: 'VZ Media Info',
     },
     legalModal: {
       title: 'Terms of Service & Privacy Policy',
@@ -775,6 +916,45 @@ export const UI_COPY = {
       title: 'VZ Files Release Notes',
       versionSelectorLabel: 'Select release version',
       releases: [
+        {
+          version: 'v1.2.0',
+          releaseDate: 'Dec 8, 2026',
+          releaseLabel: 'SSO Vault Folder Tree File Manager',
+          intro:
+            'This update fixes subfolder visibility in the SSO Vault, introduces a per-hash isolated Folder Tree File Manager, upgrades large upload chunk relays to zero-buffer streaming, and showcases upcoming VZ Shares & VZ Media services.',
+          sections: [
+            {
+              heading: 'SSO Vault Fix & Folder Tree File Manager',
+              items: [
+                {
+                  title: 'All Folders View & Nested Folder Tree',
+                  desc: 'Files uploaded into nested subfolders (such as vz-files/event-2024) now surface immediately in the All Folders view, backed by an interactive sidebar tree, clickable breadcrumbs, and subfolder cards.',
+                },
+                {
+                  title: 'Strict Per-Hash Profile Isolation',
+                  desc: 'Each VikingFile User Hash maintains its own account-synced folder list. Switching between saved hashes completely replaces the folder tree and file listing with zero leftover state.',
+                },
+                {
+                  title: 'Create Folders, Direct Upload & Manual Path Open',
+                  desc: 'Create new folders or subfolders, upload directly into the active folder with live progress, or open and register folder paths created directly on vikingfile.com.',
+                },
+              ],
+            },
+            {
+              heading: 'Performance & Ecosystem Updates',
+              items: [
+                {
+                  title: 'Zero-Buffer Streaming Chunk Relay',
+                  desc: 'Large file chunk relays now stream directly without full memory buffering for faster, more reliable transfers.',
+                },
+                {
+                  title: 'Upcoming Ecosystem Info (VZ Shares & VZ Media)',
+                  desc: 'Added coming-soon details and directory links for upcoming platforms VZ Shares (multi-mirror & cron link checker) and VZ Media at vz.gay/services/upcoming.',
+                },
+              ],
+            },
+          ],
+        },
         {
           version: 'v1.1.0',
           releaseDate: 'Nov 26, 2026',
@@ -920,7 +1100,7 @@ export const UI_COPY = {
       searchLink: 'VZ Search',
       tosLink: 'Terms of Service',
       privacyLink: 'Privacy Policy',
-      changelogLink: 'v1.1.0 · Release Notes',
+      changelogLink: 'v1.2.0 · Release Notes',
       vikingSponsor: 'Powered by VikingFiles',
       globalSponsor: 'jajanserver.com (galbay)',
     },

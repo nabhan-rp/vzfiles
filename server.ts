@@ -248,6 +248,127 @@ async function startServer() {
     }
   });
 
+  const MAX_VAULT_FOLDERS_PER_PROFILE = 256;
+  const VAULT_PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
+  const devVaultFoldersStore = new Map<string, Record<string, string[]>>();
+
+  function sanitizeDevFolderPath(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw
+      .replace(/\\/g, '/')
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\/{2,}/g, '/');
+    if (!cleaned || cleaned.length > 255) return '';
+    const segments = cleaned.split('/').map((seg) => seg.trim());
+    if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return '';
+    return segments.join('/');
+  }
+
+  app.get('/api/vault-folders', async (req: Request, res: Response) => {
+    try {
+      const sub = await resolveAuth0Sub(req);
+      if (!sub) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      const rawPid = typeof req.query.profileId === 'string' ? req.query.profileId.trim() : '';
+      const pid = VAULT_PROFILE_ID_PATTERN.test(rawPid) ? rawPid : '';
+      const allMap = devVaultFoldersStore.get(sub) || {};
+      const foldersByProfile = pid ? { [pid]: allMap[pid] || [] } : allMap;
+      res.json({
+        synced: true,
+        backend: 'dev-memory',
+        foldersByProfile,
+        maxPerProfile: MAX_VAULT_FOLDERS_PER_PROFILE,
+      });
+    } catch {
+      res.status(502).json({ error: 'Failed to load vault folders' });
+    }
+  });
+
+  app.post('/api/vault-folders', async (req: Request, res: Response) => {
+    try {
+      const sub = await resolveAuth0Sub(req);
+      if (!sub) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      const rawPid = typeof req.body?.profileId === 'string' ? req.body.profileId.trim() : '';
+      if (!VAULT_PROFILE_ID_PATTERN.test(rawPid)) {
+        res.status(400).json({ error: 'Valid profileId is required' });
+        return;
+      }
+      const rawList: unknown[] = Array.isArray(req.body?.paths)
+        ? req.body.paths
+        : req.body?.path !== undefined
+          ? [req.body.path]
+          : [];
+      const cleanPaths = Array.from(
+        new Set(rawList.map(sanitizeDevFolderPath).filter(Boolean))
+      ).slice(0, MAX_VAULT_FOLDERS_PER_PROFILE);
+
+      if (cleanPaths.length === 0) {
+        res.status(400).json({ error: 'At least one valid folder path is required' });
+        return;
+      }
+
+      const allMap = { ...(devVaultFoldersStore.get(sub) || {}) };
+      const merged = Array.from(new Set([...(allMap[rawPid] || []), ...cleanPaths]))
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, MAX_VAULT_FOLDERS_PER_PROFILE);
+      allMap[rawPid] = merged;
+      devVaultFoldersStore.set(sub, allMap);
+
+      res.json({
+        synced: true,
+        backend: 'dev-memory',
+        profileId: rawPid,
+        folders: merged,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      res.status(502).json({ error: 'Failed to save vault folder' });
+    }
+  });
+
+  app.delete('/api/vault-folders', async (req: Request, res: Response) => {
+    try {
+      const sub = await resolveAuth0Sub(req);
+      if (!sub) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      const rawPid = typeof req.query.profileId === 'string' ? req.query.profileId.trim() : '';
+      const folderPath = sanitizeDevFolderPath(req.query.path);
+      const clearAll = req.query.all === '1' || req.query.all === 'true';
+
+      if (!VAULT_PROFILE_ID_PATTERN.test(rawPid) || (!clearAll && !folderPath)) {
+        res.status(400).json({ error: 'Valid profileId and path (or all=1) are required' });
+        return;
+      }
+
+      const allMap = { ...(devVaultFoldersStore.get(sub) || {}) };
+      const current = allMap[rawPid] || [];
+      const next = clearAll
+        ? []
+        : current.filter((p) => p !== folderPath && !p.startsWith(`${folderPath}/`));
+      allMap[rawPid] = next;
+      devVaultFoldersStore.set(sub, allMap);
+
+      res.json({
+        synced: true,
+        backend: 'dev-memory',
+        profileId: rawPid,
+        folders: next,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      res.status(502).json({ error: 'Failed to delete vault folder' });
+    }
+  });
+
   interface DevHistoryItem {
     hash: string;
     name: string;
@@ -684,6 +805,130 @@ async function startServer() {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Failed to list files',
+      });
+    }
+  });
+
+  app.post('/api/viking/list-multi', async (req: Request, res: Response) => {
+    try {
+      const { user, paths } = req.body || {};
+      if (!user || typeof user !== 'string' || !user.trim()) {
+        res.status(400).json({ error: 'VikingFile user hash is required' });
+        return;
+      }
+
+      const rawPaths: unknown[] = Array.isArray(paths) ? paths : [''];
+      const normalizedPaths: string[] = [];
+      const seenPaths = new Set<string>();
+      for (const raw of rawPaths) {
+        if (typeof raw !== 'string') continue;
+        const clean = raw
+          .replace(/\\/g, '/')
+          .replace(/[\x00-\x1f\x7f]/g, '')
+          .trim()
+          .replace(/^\/+|\/+$/g, '')
+          .replace(/\/{2,}/g, '/');
+        if (clean.split('/').some((seg) => seg === '.' || seg === '..')) continue;
+        if (!seenPaths.has(clean)) {
+          seenPaths.add(clean);
+          normalizedPaths.push(clean);
+        }
+        if (normalizedPaths.length >= 40) break;
+      }
+      if (normalizedPaths.length === 0) normalizedPaths.push('');
+
+      const cleanUser = user.trim();
+      const countsByPath: Record<string, number> = {};
+      const failedPaths: string[] = [];
+      const filesByHash = new Map<
+        string,
+        {
+          hash: string;
+          name: string;
+          size: number;
+          downloads: number;
+          created: string;
+          folderPath: string;
+        }
+      >();
+
+      const CONCURRENCY = 6;
+      for (let i = 0; i < normalizedPaths.length; i += CONCURRENCY) {
+        const batch = normalizedPaths.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map(async (targetPath) => {
+            try {
+              const fetchPage = async (pageNum: number) => {
+                const params = new URLSearchParams();
+                params.set('user', cleanUser);
+                params.set('page', String(pageNum));
+                if (targetPath) params.set('path', targetPath);
+                const r = await postVikingForm('list-files', params);
+                if (r.status < 200 || r.status >= 300) return null;
+                return r.data as {
+                  currentPage?: number;
+                  maxPages?: number;
+                  files?: Array<{
+                    hash?: string;
+                    name?: string;
+                    size?: number;
+                    downloads?: number;
+                    created?: string;
+                  }>;
+                };
+              };
+
+              const first = await fetchPage(1);
+              if (!first || !Array.isArray(first.files)) {
+                countsByPath[targetPath] = 0;
+                return;
+              }
+              const collected = [...first.files];
+              const maxPages = Math.min(3, Math.max(1, Number(first.maxPages) || 1));
+              for (let p = 2; p <= maxPages; p++) {
+                const next = await fetchPage(p);
+                if (next && Array.isArray(next.files)) {
+                  collected.push(...next.files);
+                }
+              }
+
+              let validCount = 0;
+              for (const file of collected) {
+                const hash = typeof file.hash === 'string' ? file.hash.trim() : '';
+                if (!hash) continue;
+                validCount += 1;
+                if (!filesByHash.has(hash)) {
+                  filesByHash.set(hash, {
+                    hash,
+                    name: typeof file.name === 'string' && file.name ? file.name : hash,
+                    size: Number(file.size) || 0,
+                    downloads: Number(file.downloads) || 0,
+                    created: typeof file.created === 'string' ? file.created : '',
+                    folderPath: targetPath,
+                  });
+                }
+              }
+              countsByPath[targetPath] = validCount;
+            } catch {
+              failedPaths.push(targetPath);
+            }
+          })
+        );
+      }
+
+      const files = Array.from(filesByHash.values()).sort((a, b) =>
+        b.created.localeCompare(a.created)
+      );
+
+      res.json({
+        files,
+        countsByPath,
+        scannedPaths: normalizedPaths,
+        failedPaths,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to list files across folders',
       });
     }
   });

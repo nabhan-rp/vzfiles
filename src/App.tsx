@@ -15,6 +15,7 @@ import { useLanguage } from './hooks/useLanguage';
 import { useSsoVault } from './hooks/useSsoVault';
 import { useTheme } from './hooks/useTheme';
 import { useTransferHistory } from './hooks/useTransferHistory';
+import { useVaultFolders } from './hooks/useVaultFolders';
 import { extractVikingHash } from './lib/vikingApi';
 
 function readInitialHashFromLocation(): string | null {
@@ -47,6 +48,17 @@ export default function App() {
     permanentlyDeleteTrashItem,
     emptyRecycleBin,
   } = useTransferHistory();
+  const {
+    foldersByProfile,
+    addFolder: addVaultFolder,
+    removeFolder: removeVaultFolder,
+    clearProfileFolders,
+  } = useVaultFolders();
+
+  const handleRemoveHashProfile = (id: string) => {
+    vault.removeHashProfile(id);
+    void clearProfileFolders(id);
+  };
 
   const [inspectedHash, setInspectedHash] = useState<string | null>(() =>
     readInitialHashFromLocation()
@@ -175,10 +187,15 @@ export default function App() {
               syncStatus={vault.syncStatus}
               profiles={vault.profiles}
               activeProfile={vault.activeProfile}
+              history={history}
+              foldersByProfile={foldersByProfile}
               onSignIn={vault.signIn}
               onAddProfile={vault.addHashProfile}
-              onRemoveProfile={vault.removeHashProfile}
+              onRemoveProfile={handleRemoveHashProfile}
               onSetActiveProfile={vault.setActiveProfileId}
+              onAddFolder={addVaultFolder}
+              onRemoveFolder={removeVaultFolder}
+              onAddHistory={addHistoryItem}
               onInspectHash={handleInspectHash}
             />
           )}

@@ -26,12 +26,20 @@ export interface VikingListedFile {
   size: number;
   downloads: number;
   created: string;
+  folderPath?: string;
 }
 
 export interface ListFilesResponse {
   currentPage: number;
   maxPages: number;
   files: VikingListedFile[];
+}
+
+export interface ListMultiFilesResponse {
+  files: VikingListedFile[];
+  countsByPath: Record<string, number>;
+  scannedPaths: string[];
+  failedPaths: string[];
 }
 
 export interface UploadProgressState {
@@ -456,16 +464,40 @@ export async function checkVikingFiles(rawInputs: string[]): Promise<CheckFileRe
   });
 }
 
-export async function listVikingFiles(params: {
-  userHash: string;
-  page?: number;
-  path?: string;
-}): Promise<ListFilesResponse> {
-  return postJson<ListFilesResponse>('/api/viking/list-files', {
-    user: params.userHash.trim(),
-    page: params.page || 1,
-    path: params.path?.trim() || undefined,
-  });
+export async function listVikingFiles(
+  params: {
+    userHash: string;
+    page?: number;
+    path?: string;
+  },
+  signal?: AbortSignal
+): Promise<ListFilesResponse> {
+  return postJson<ListFilesResponse>(
+    '/api/viking/list-files',
+    {
+      user: params.userHash.trim(),
+      page: params.page || 1,
+      path: params.path?.trim() || undefined,
+    },
+    signal
+  );
+}
+
+export async function listVikingFilesMulti(
+  params: {
+    userHash: string;
+    paths: string[];
+  },
+  signal?: AbortSignal
+): Promise<ListMultiFilesResponse> {
+  return postJson<ListMultiFilesResponse>(
+    '/api/viking/list-multi',
+    {
+      user: params.userHash.trim(),
+      paths: params.paths,
+    },
+    signal
+  );
 }
 
 export async function renameVikingFile(params: {

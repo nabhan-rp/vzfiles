@@ -1,29 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   ArrowUpRight,
   Check,
   ChevronDown,
-  Edit3,
-  Eye,
   HelpCircle,
   KeyRound,
   Plus,
-  RefreshCw,
   ShieldCheck,
   Trash2,
-  X,
 } from 'lucide-react';
 import { UI_COPY, type Language } from '../data/i18n';
 import type { SsoSession, VaultSyncStatus, VikingHashProfile } from '../hooks/useSsoVault';
-import {
-  buildVikingOfficialUrl,
-  deleteVikingFile,
-  formatBytes,
-  listVikingFiles,
-  renameVikingFile,
-  type VikingListedFile,
-} from '../lib/vikingApi';
+import type { LocalTransferRecord } from '../hooks/useTransferHistory';
+import { VaultFileManager } from './VaultFileManager';
 
 interface SsoVaultPanelProps {
   lang: Language;
@@ -31,10 +20,15 @@ interface SsoVaultPanelProps {
   syncStatus: VaultSyncStatus;
   profiles: VikingHashProfile[];
   activeProfile: VikingHashProfile | null;
+  history: LocalTransferRecord[];
+  foldersByProfile: Record<string, string[]>;
   onSignIn: () => void | Promise<void>;
   onAddProfile: (input: { label: string; userHash: string; defaultPath?: string }) => void;
   onRemoveProfile: (id: string) => void;
   onSetActiveProfile: (id: string | null) => void;
+  onAddFolder: (profileId: string, rawPath: string) => Promise<string | null>;
+  onRemoveFolder: (profileId: string, rawPath: string) => Promise<void>;
+  onAddHistory: (item: LocalTransferRecord) => void;
   onInspectHash: (hash: string) => void;
 }
 
@@ -44,10 +38,15 @@ export function SsoVaultPanel({
   syncStatus,
   profiles,
   activeProfile,
+  history,
+  foldersByProfile,
   onSignIn,
   onAddProfile,
   onRemoveProfile,
   onSetActiveProfile,
+  onAddFolder,
+  onRemoveFolder,
+  onAddHistory,
   onInspectHash,
 }: SsoVaultPanelProps) {
   const t = UI_COPY[lang].vault;
@@ -55,17 +54,6 @@ export function SsoVaultPanel({
   const [label, setLabel] = useState('');
   const [userHash, setUserHash] = useState('');
   const [defaultPath, setDefaultPath] = useState('vz-files');
-
-  const [pathFilter, setPathFilter] = useState('');
-  const [page, setPage] = useState(1);
-  const [maxPages, setMaxPages] = useState(1);
-  const [files, setFiles] = useState<VikingListedFile[]>([]);
-  const [loadingFiles, setLoadingFiles] = useState(false);
-  const [vaultError, setVaultError] = useState<string | null>(null);
-
-  const [renamingHash, setRenamingHash] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
-  const [busyHash, setBusyHash] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(() => profiles.length === 0);
 
   useEffect(() => {
@@ -74,40 +62,17 @@ export function SsoVaultPanel({
     }
   }, [profiles.length]);
 
-  const fetchFiles = useCallback(
-    async (targetPage = page) => {
-      if (!activeProfile) {
-        setFiles([]);
-        return;
-      }
-      setLoadingFiles(true);
-      setVaultError(null);
-      try {
-        const res = await listVikingFiles({
-          userHash: activeProfile.userHash,
-          page: targetPage,
-          path: pathFilter.trim() || undefined,
-        });
-        setFiles(Array.isArray(res.files) ? res.files : []);
-        setPage(res.currentPage || targetPage);
-        setMaxPages(res.maxPages || 1);
-      } catch (err) {
-        setVaultError(err instanceof Error ? err.message : 'Failed to load files');
-        setFiles([]);
-      } finally {
-        setLoadingFiles(false);
-      }
-    },
-    [activeProfile, page, pathFilter]
+  const activeProfileCustomFolders = useMemo(
+    () => (activeProfile ? foldersByProfile[activeProfile.id] || [] : []),
+    [activeProfile, foldersByProfile]
   );
 
-  useEffect(() => {
-    if (session && activeProfile) {
-      void fetchFiles(1);
-    } else {
-      setFiles([]);
-    }
-  }, [session?.sub, activeProfile?.id]);
+  const activeProfileHistory = useMemo(() => {
+    if (!activeProfile) return [];
+    return history.filter(
+      (item) => !item.isAnonymous && item.profileId === activeProfile.id && Boolean(item.path)
+    );
+  }, [activeProfile, history]);
 
   const handleAddProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,48 +84,6 @@ export function SsoVaultPanel({
     });
     setLabel('');
     setUserHash('');
-  };
-
-  const handleRenameSubmit = async (hash: string) => {
-    if (!activeProfile || !renameValue.trim()) return;
-    setBusyHash(hash);
-    setVaultError(null);
-    try {
-      const res = await renameVikingFile({
-        hash,
-        userHash: activeProfile.userHash,
-        filename: renameValue.trim(),
-      });
-      if (res.error && res.error !== 'success') {
-        throw new Error(res.error);
-      }
-      setRenamingHash(null);
-      await fetchFiles(page);
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : 'Rename failed');
-    } finally {
-      setBusyHash(null);
-    }
-  };
-
-  const handleDelete = async (hash: string) => {
-    if (!activeProfile) return;
-    setBusyHash(hash);
-    setVaultError(null);
-    try {
-      const res = await deleteVikingFile({
-        hash,
-        userHash: activeProfile.userHash,
-      });
-      if (res.error && res.error !== 'success') {
-        throw new Error(res.error);
-      }
-      await fetchFiles(page);
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : 'Delete failed');
-    } finally {
-      setBusyHash(null);
-    }
   };
 
   if (!session) {
@@ -455,198 +378,19 @@ export function SsoVaultPanel({
         </div>
       </div>
 
-      {/* Remote File Manager Table for Active Profile */}
+      {/* Strictly Isolated Per-Hash File Manager & Folder Tree */}
       {activeProfile && (
-        <div className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-6 sm:p-8 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-[#232732]">
-            <div>
-              <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                {t.filesTitle}: {activeProfile.label}
-              </h3>
-              <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                {activeProfile.userHash}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={pathFilter}
-                onChange={(e) => setPathFilter(e.target.value)}
-                placeholder={t.pathFilterPlaceholder}
-                className="px-3 py-1.5 text-xs sm:text-sm font-mono rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-300 dark:border-[#2A303E] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
-              />
-              <button
-                type="button"
-                onClick={() => void fetchFiles(1)}
-                disabled={loadingFiles}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-[#1E232F] dark:hover:bg-[#272D3C] text-slate-900 dark:text-white transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
-                <span>{t.refreshFiles}</span>
-              </button>
-            </div>
-          </div>
-
-          {vaultError && (
-            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 flex items-start gap-2.5 text-xs sm:text-sm text-red-700 dark:text-red-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{vaultError}</span>
-            </div>
-          )}
-
-          {loadingFiles ? (
-            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              {t.loadingFiles}
-            </p>
-          ) : files.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              {t.emptyFiles}
-            </p>
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 pr-4">{t.colName}</th>
-                      <th className="py-2.5 px-4 text-right">{t.colSize}</th>
-                      <th className="py-2.5 px-4 text-right">{t.colDownloads}</th>
-                      <th className="py-2.5 px-4">{t.colCreated}</th>
-                      <th className="py-2.5 pl-4 text-right">{t.colActions}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
-                    {files.map((file) => {
-                      const isRenaming = renamingHash === file.hash;
-                      const isBusy = busyHash === file.hash;
-
-                      return (
-                        <tr
-                          key={file.hash}
-                          className="hover:bg-slate-50/70 dark:hover:bg-[#181C24] transition-colors"
-                        >
-                          <td className="py-3 pr-4 max-w-[260px]">
-                            {isRenaming ? (
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  value={renameValue}
-                                  onChange={(e) => setRenameValue(e.target.value)}
-                                  className="w-full px-2 py-1 text-xs rounded-md bg-white dark:bg-[#0B0D11] border border-blue-500 text-slate-900 dark:text-white focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleRenameSubmit(file.hash)}
-                                  className="px-2 py-1 text-xs font-medium bg-blue-600 text-white rounded-md cursor-pointer"
-                                >
-                                  {t.saveRename}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setRenamingHash(null)}
-                                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                                  aria-label={t.cancelRename}
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <p className="font-medium text-slate-900 dark:text-white truncate">
-                                  {file.name}
-                                </p>
-                                <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                                  {file.hash}
-                                </p>
-                              </>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                            {formatBytes(file.size)}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                            {file.downloads}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                            {file.created}
-                          </td>
-                          <td className="py-3 pl-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => onInspectHash(file.hash)}
-                                aria-label="Info"
-                                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1D222D] transition-colors cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
-                              <a
-                                href={buildVikingOfficialUrl(file.hash)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label="VikingFile"
-                                className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-[#1D222D] transition-colors"
-                              >
-                                <ArrowUpRight className="w-3.5 h-3.5" />
-                              </a>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setRenamingHash(file.hash);
-                                  setRenameValue(file.name);
-                                }}
-                                aria-label={t.renameAction}
-                                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1D222D] transition-colors cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleDelete(file.hash)}
-                                aria-label={t.deleteAction}
-                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-[#1D222D] transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-[#1E232D] text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-mono tabular-nums">
-                  {t.pageInfo} {page} / {maxPages}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={page <= 1 || loadingFiles}
-                    onClick={() => void fetchFiles(page - 1)}
-                    className="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-[#1D222D] dark:hover:bg-[#262C3B] disabled:opacity-50 text-slate-800 dark:text-slate-200 cursor-pointer"
-                  >
-                    {t.prevPage}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= maxPages || loadingFiles}
-                    onClick={() => void fetchFiles(page + 1)}
-                    className="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-[#1D222D] dark:hover:bg-[#262C3B] disabled:opacity-50 text-slate-800 dark:text-slate-200 cursor-pointer"
-                  >
-                    {t.nextPage}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+        <VaultFileManager
+          key={activeProfile.id}
+          lang={lang}
+          profile={activeProfile}
+          customFolders={activeProfileCustomFolders}
+          historyForProfile={activeProfileHistory}
+          onAddFolder={onAddFolder}
+          onRemoveFolder={onRemoveFolder}
+          onAddHistory={onAddHistory}
+          onInspectHash={onInspectHash}
+        />
       )}
     </div>
   );

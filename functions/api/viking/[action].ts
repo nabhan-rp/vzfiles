@@ -112,13 +112,25 @@ export const onRequestPut: PagesFunction = async (context) => {
       return jsonResponse({ error: 'Invalid or disallowed VikingFile part URL' }, 400);
     }
 
-    const buffer = await context.request.arrayBuffer();
+    const contentLength = context.request.headers.get('content-length');
+    const upstreamHeaders: Record<string, string> = {};
+    if (contentLength && /^\d+$/.test(contentLength.trim())) {
+      upstreamHeaders['Content-Length'] = contentLength.trim();
+    }
+
+    // Zero-buffer streaming relay: forward ReadableStream directly to VikingFile/OVH
+    // instead of buffering large upload chunks into Worker RAM via arrayBuffer().
+    let upstreamBody: ReadableStream<Uint8Array> | ArrayBuffer | null = context.request.body;
+    if (!upstreamBody) {
+      const fallbackBuf = await context.request.arrayBuffer();
+      upstreamHeaders['Content-Length'] = String(fallbackBuf.byteLength);
+      upstreamBody = fallbackBuf;
+    }
+
     const upstream = await fetch(targetUrl, {
       method: 'PUT',
-      headers: {
-        'Content-Length': String(buffer.byteLength),
-      },
-      body: buffer,
+      headers: upstreamHeaders,
+      body: upstreamBody,
     });
 
     const rawEtag = upstream.headers.get('etag') || upstream.headers.get('ETag') || '';
@@ -262,6 +274,133 @@ export const onRequestPost: PagesFunction = async (context) => {
         params.set('path', folderPath.trim());
       }
       return postVikingForm('list-files', params);
+    }
+
+    if (action === 'list-multi') {
+      const { user, paths } = body;
+      if (!user || typeof user !== 'string' || !user.trim()) {
+        return jsonResponse({ error: 'VikingFile user hash is required' }, 400);
+      }
+
+      const rawPaths = Array.isArray(paths) ? paths : [''];
+      const normalizedPaths: string[] = [];
+      const seenPaths = new Set<string>();
+      for (const raw of rawPaths) {
+        if (typeof raw !== 'string') continue;
+        const clean = raw
+          .replace(/\\/g, '/')
+          .replace(/[\x00-\x1f\x7f]/g, '')
+          .trim()
+          .replace(/^\/+|\/+$/g, '')
+          .replace(/\/{2,}/g, '/');
+        if (clean.split('/').some((seg) => seg === '.' || seg === '..')) continue;
+        if (!seenPaths.has(clean)) {
+          seenPaths.add(clean);
+          normalizedPaths.push(clean);
+        }
+        if (normalizedPaths.length >= 40) break;
+      }
+      if (normalizedPaths.length === 0) {
+        normalizedPaths.push('');
+      }
+
+      const cleanUser = user.trim();
+      const countsByPath: Record<string, number> = {};
+      const failedPaths: string[] = [];
+      const filesByHash = new Map<
+        string,
+        {
+          hash: string;
+          name: string;
+          size: number;
+          downloads: number;
+          created: string;
+          folderPath: string;
+        }
+      >();
+
+      const CONCURRENCY = 6;
+      for (let i = 0; i < normalizedPaths.length; i += CONCURRENCY) {
+        const batch = normalizedPaths.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map(async (targetPath) => {
+            try {
+              const fetchPage = async (pageNum: number) => {
+                const params = new URLSearchParams();
+                params.set('user', cleanUser);
+                params.set('page', String(pageNum));
+                if (targetPath) params.set('path', targetPath);
+                const upstream = await fetch(`${VIKING_API_BASE}/list-files`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    Accept: 'application/json',
+                  },
+                  body: params.toString(),
+                });
+                if (!upstream.ok) return null;
+                return (await upstream.json().catch(() => null)) as {
+                  currentPage?: number;
+                  maxPages?: number;
+                  files?: Array<{
+                    hash?: string;
+                    name?: string;
+                    size?: number;
+                    downloads?: number;
+                    created?: string;
+                  }>;
+                } | null;
+              };
+
+              const first = await fetchPage(1);
+              if (!first || !Array.isArray(first.files)) {
+                countsByPath[targetPath] = 0;
+                return;
+              }
+
+              const collected = [...first.files];
+              const maxPages = Math.min(3, Math.max(1, Number(first.maxPages) || 1));
+              for (let p = 2; p <= maxPages; p++) {
+                const next = await fetchPage(p);
+                if (next && Array.isArray(next.files)) {
+                  collected.push(...next.files);
+                }
+              }
+
+              let validCount = 0;
+              for (const file of collected) {
+                const hash = typeof file.hash === 'string' ? file.hash.trim() : '';
+                if (!hash) continue;
+                validCount += 1;
+                if (!filesByHash.has(hash)) {
+                  filesByHash.set(hash, {
+                    hash,
+                    name: typeof file.name === 'string' && file.name ? file.name : hash,
+                    size: Number(file.size) || 0,
+                    downloads: Number(file.downloads) || 0,
+                    created: typeof file.created === 'string' ? file.created : '',
+                    folderPath: targetPath,
+                  });
+                }
+              }
+              countsByPath[targetPath] = validCount;
+            } catch {
+              failedPaths.push(targetPath);
+            }
+          })
+        );
+      }
+
+      const files = Array.from(filesByHash.values()).sort((a, b) =>
+        b.created.localeCompare(a.created)
+      );
+
+      return jsonResponse({
+        files,
+        countsByPath,
+        scannedPaths: normalizedPaths,
+        failedPaths,
+      });
     }
 
     if (action === 'rename-file') {

@@ -5,6 +5,7 @@ export const onRequestGet: PagesFunction = async (context) => {
   const kvBound = Boolean(context.env.PORTAL_KV);
   let d1TableReady = false;
   let historyTableReady = false;
+  let vaultFoldersTableReady = false;
 
   if (context.env.DB) {
     try {
@@ -18,6 +19,12 @@ export const onRequestGet: PagesFunction = async (context) => {
       historyTableReady = true;
     } catch {
       historyTableReady = false;
+    }
+    try {
+      await context.env.DB.prepare('SELECT 1 FROM user_vault_folders LIMIT 1').first();
+      vaultFoldersTableReady = true;
+    } catch {
+      vaultFoldersTableReady = false;
     }
   }
 
@@ -33,6 +40,7 @@ export const onRequestGet: PagesFunction = async (context) => {
         d1Bound,
         d1TableReady,
         historyTableReady,
+        vaultFoldersTableReady,
         kvBound,
         activeBackend,
       },

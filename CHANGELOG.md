@@ -3,6 +3,27 @@
 Semua perubahan penting pada **VZ Files** (`files.vz.gay` & `file.vz.gay`) didokumentasikan pada berkas ini.
 Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-08
+
+Perbaikan bug visibilitas berkas di subfolder pada **Brankas SSO**, penambahan **File Manager dengan Pohon Folder (Folder Tree)** terisolasi ketat per User Hash, peningkatan **zero-buffer streaming relay** untuk potongan unggahan besar, panduan optimasi **Cloudflare Workers Paid**, serta blok informasi layanan mendatang **VZ Shares** & **VZ Media**.
+
+### Diperbaiki (Fixed)
+- **Berkas di Subfolder Kini Langsung Tampil di Brankas SSO**: Mengatasi kondisi di mana berkas yang diunggah ke subfolder (seperti `vz-files/takbir-keliling-2024/MVI_1960.MOV`) tidak muncul di Brankas SSO karena endpoint `POST /api/list-files` milik VikingFile bersifat non-rekursif (hanya mengembalikan isi tepat pada path yang diminta). Kini Brankas SSO secara bawaan membuka tampilan **Semua Folder** (`list-multi`) yang memindai seluruh folder diketahui secara paralel.
+
+### Ditambahkan (Added)
+- **File Manager Folder Tree Brankas SSO (`VaultFileManager.tsx`)**: Antarmuka dua panel (sidebar pohon folder + area kerja berkas) dengan **Semua Folder**, **Root (`/`)**, pohon folder bersarang yang dapat dibuka/tutup, navigasi breadcrumb yang bisa diklik, tombol pintas **Buka Folder Bawaan**, kartu subfolder yang dapat diklik, serta pencarian berkas real-time.
+- **Isolasi Ketat Antar Profil User Hash**: Folder setiap profil User Hash disimpan terpisah per `(sub, profile_id)` di Cloudflare D1 (`user_vault_folders` + fallback `PORTAL_KV`) melalui endpoint `/api/vault-folders` (`GET`, `POST`, `DELETE`) dan digabung otomatis dengan path dari Riwayat Transfer milik profil tersebut. Beralih ke User Hash lain langsung membongkar subtree UI dan mengganti seluruh pohon folder serta daftar berkas tanpa menyisakan bekas.
+- **Buat Folder, Unggah Langsung & Input Path Manual**: Tambah folder/subfolder baru (tersimpan di D1 dan otomatis dibuat di VikingFile saat berkas pertama diunggah), unggah berkas langsung ke folder aktif dengan bilah progres & sinkronisasi otomatis ke Riwayat Transfer, serta buka/daftarkan path folder manual yang dibuat langsung di `vikingfile.com`.
+- **Multi-Folder Scanner (`POST /api/viking/list-multi`)**: Endpoint pemindaian paralel hingga 40 path folder (batch 6 paralel, hingga 3 halaman per folder) lengkap dengan deduplikasi hash berkas dan hitungan berkas per folder.
+- **Info Ekosistem Mendatang (`VZ Shares` & `VZ Media`)**: Bagian **Ekosistem Mendatang · Segera Hadir** di `files.vz.gay` yang menampilkan **VZ Shares** (`shares.vz.gay` · multi-mirror & cron link checker) dan **VZ Media** (`media.vz.gay`) beserta tombol tab baru menuju `https://vz.gay/services/upcoming`.
+- **Panduan Optimasi Cloudflare Workers Paid (`docs/CLOUDFLARE_WORKERS_PAID.md`)**: Dokumentasi dwibahasa cara memaksimalkan kuota **Cloudflare Workers Paid** pada Pages Functions (1.000 subrequest/invocation, 30s CPU, D1 Paid, Smart Placement, dan Observability).
+
+### Diubah & Ditingkatkan (Changed)
+- **Zero-Buffer Streaming Relay (`PUT /api/viking/upload-part`)**: Penerusan potongan unggahan besar di Cloudflare Pages Functions kini meneruskan `context.request.body` (`ReadableStream`) secara langsung dengan header `Content-Length` tanpa buffering `arrayBuffer()` ke memori isolate.
+- **Skema D1 & Health Check**: Penambahan tabel `user_vault_folders` (auto-DDL tanpa downtime) pada `cloudflare/vz-files-schema.sql` dan indikator `vaultFoldersTableReady` pada `/api/health`.
+
+---
+
 ## [1.1.0] — 2026-11-26
 
 Pembaruan fitur **Tempat Sampah (Recycle Bin)** berretensi 14 hari untuk riwayat unggahan yang dihapus, perluasan kapasitas penyimpanan hingga **1.024 entri**, serta paginasi fleksibel **25 / 50 / 100 / SEMUA**.

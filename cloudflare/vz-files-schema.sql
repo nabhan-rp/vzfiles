@@ -32,3 +32,15 @@ CREATE INDEX IF NOT EXISTS idx_user_transfer_history_sub_created
 
 CREATE INDEX IF NOT EXISTS idx_user_transfer_history_sub_deleted_created
   ON user_transfer_history (sub, deleted_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_vault_folders (
+  sub TEXT NOT NULL,
+  profile_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (sub, profile_id, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_vault_folders_sub_profile
+  ON user_vault_folders (sub, profile_id, path ASC);
+

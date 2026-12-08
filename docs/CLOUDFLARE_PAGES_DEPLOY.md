@@ -44,6 +44,7 @@ if (host.endsWith(".pages.dev") && !viaProxy) {
 ## 3. Daftar Periksa Produksi / Production Checklist
 
 1. **Build Env Vars**: Set `VITE_AUTH0_DOMAIN=accounts.vz.gay` dan `VITE_AUTH0_CLIENT_ID=wxhySCLqtKPGy53uEVWvH2RumGdIp1DP` (opsional, karena sudah menjadi default aplikasi) di **Settings → Variables and Secrets**.
-2. **D1 / KV Bindings (Opsional)**: Hubungkan D1 (`DB`) atau KV (`PORTAL_KV`) lewat `wrangler.toml` agar Brankas Multi-Hash tersinkron lintas perangkat. Lihat [Panduan Cloudflare D1](./CLOUDFLARE_D1.md).
-3. **Auth0 URLs**: Pastikan `https://files.vz.gay/` dan `https://file.vz.gay/` terdaftar di Allowed Callback URLs, Allowed Logout URLs, dan Allowed Web Origins pada Auth0 tenant `galbay`. Lihat [Integrasi Auth0 SSO](./AUTH0_SSO.md).
-4. **Security Headers (`public/_headers`)**: Header `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, dan `Referrer-Policy: strict-origin-when-cross-origin` otomatis diterapkan oleh Cloudflare Pages.
+2. **D1 / KV Bindings (Opsional)**: Hubungkan D1 (`DB`) atau KV (`PORTAL_KV`) lewat `wrangler.toml` agar Brankas Multi-Hash, Riwayat Transfer, dan Pohon Folder (`user_vault_folders`, auto-DDL) tersinkron lintas perangkat. Lihat [Panduan Cloudflare D1](./CLOUDFLARE_D1.md).
+3. **Workers Paid Optimization (Opsional)**: Jika akun Anda berlangganan **Cloudflare Workers Paid**, aktifkan Smart Placement & Observability untuk memaksimalkan kuota 1.000 subrequest (`list-multi`) dan streaming relay. Lihat [Panduan Cloudflare Workers Paid](./CLOUDFLARE_WORKERS_PAID.md).
+4. **Auth0 URLs**: Pastikan `https://files.vz.gay/` dan `https://file.vz.gay/` terdaftar di Allowed Callback URLs, Allowed Logout URLs, dan Allowed Web Origins pada Auth0 tenant `galbay`. Lihat [Integrasi Auth0 SSO](./AUTH0_SSO.md).
+5. **Security Headers (`public/_headers`)**: Header `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, dan `Referrer-Policy: strict-origin-when-cross-origin` otomatis diterapkan oleh Cloudflare Pages.
