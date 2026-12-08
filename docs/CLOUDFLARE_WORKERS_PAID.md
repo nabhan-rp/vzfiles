@@ -23,21 +23,27 @@
 
 ## 2. Pengaturan Dashboard Cloudflare yang Disarankan / Recommended Dashboard Settings
 
-Aktifkan pengaturan berikut di **Cloudflare Dashboard → Workers & Pages → `vzfiles` → Settings**:
+Aktifkan atau pantau pengaturan berikut di **Cloudflare Dashboard → Workers & Pages → `vzfiles`**:
 
-1. **Placement → Smart Placement (`Enabled`)**
-   - **ID:** Secara otomatis menjalankan Pages Functions lebih dekat dengan server upstream (`vikingfile.com`) dan database Cloudflare D1 (`vzfiles_db`), sehingga latensi `list-multi`, `check-file`, dan query D1 menjadi lebih singkat.
+1. **Settings → Runtime → Placement (`smart`)**
+   - **ID:** Secara otomatis menjalankan Pages Functions lebih dekat dengan server upstream (`vikingfile.com`) dan database Cloudflare D1 (`vzfiles_db`), sehingga latensi `list-multi`, `check-file`, dan query D1 menjadi lebih singkat. (Jangan lupa klik **Save** setelah mengubahnya di Dashboard.)
    - **EN:** Automatically runs Pages Functions closer to upstream APIs (`vikingfile.com`) and your D1 database (`vzfiles_db`), lowering latency for `list-multi` and D1 sync routes.
 
-2. **Observability → Workers Logs (`Enabled`)**
-   - **ID:** Aktifkan log real-time & historis untuk memantau status HTTP `/api/viking/*`, `/api/vault-folders`, atau error upstream VikingFile langsung dari dashboard (termasuk kuota Workers Paid Logs).
-   - **EN:** Enable Workers Logs to inspect `/api/viking/*` and `/api/vault-folders` responses and upstream VikingFile failures directly in the dashboard.
+2. **Pemantauan Log & Metrik di Cloudflare Pages / Logs & Metrics on Cloudflare Pages**
+   - **ID:** Fitur **Observability → Workers Logs** (log historis + Query Builder) di menu samping Cloudflare hanya tersedia untuk proyek **Workers standalone** (bukan Cloudflare Pages), sehingga tidak muncul di tab **Settings** proyek Pages `vzfiles`. Untuk memantau `vzfiles` di Cloudflare Pages:
+     - **Real-time Logs**: Buka **Deployments → pilih deployment Production terbaru → tab Functions → Begin log stream** (atau lewat CLI: `npx wrangler pages deployment tail --project-name=vzfiles`).
+     - **Statistik & Error**: Buka tab **Metrics** di halaman proyek `vzfiles`.
+   - **EN:** Persistent **Observability → Workers Logs** is only available on standalone **Workers** projects, not Cloudflare Pages. On Cloudflare Pages, view live logs via **Deployments → latest Production deployment → Functions → Begin log stream** (or `npx wrangler pages deployment tail --project-name=vzfiles`) and inspect request/error trends under the **Metrics** tab.
 
-3. **Runtime → Compatibility Date (`2024-11-01` atau terbaru)**
-   - **ID:** Sudah dikonfigurasi di `wrangler.toml` (`compatibility_date = "2024-11-01"`). Pastikan pengaturan Production & Preview di Dashboard selaras agar API `ReadableStream` streaming relay bekerja optimal.
-   - **EN:** Already set in `wrangler.toml`. Keep Production and Preview compatibility dates up to date for optimal `ReadableStream` pass-through behavior.
+3. **Settings → General → Pages Functions billing (`CPU time limit`)**
+   - **ID:** Pada paket **Workers Paid**, batas CPU default sudah jauh lebih besar dari Free Plan (10 ms). Anda dapat membiarkannya kosong (default 30 detik) atau menentukan batas eksplisit jika ingin mengontrol pemakaian CPU.
+   - **EN:** On **Workers Paid**, CPU time automatically scales well above the Free Plan 10 ms cap; leave default (30s) or set an explicit limit under **Pages Functions billing**.
 
-4. **D1 Database (`vzfiles_db`)**
+4. **Runtime → Compatibility Date (`2025-01-01`)**
+   - **ID:** Sudah dikonfigurasi di `wrangler.toml` (`compatibility_date = "2025-01-01"`), sehingga streaming relay `ReadableStream` aktif otomatis.
+   - **EN:** Already configured in `wrangler.toml` (`compatibility_date = "2025-01-01"`), enabling `ReadableStream` pass-through automatically.
+
+5. **D1 Database (`vzfiles_db`)**
    - **ID:** Tabel `user_vault_folders` otomatis dibuat saat pertama kali diakses (`/functions/api/vault-folders.ts`), atau Anda bisa menerapkannya secara manual via:
      ```bash
      npx wrangler d1 execute vzfiles_db --remote --file=cloudflare/vz-files-schema.sql
