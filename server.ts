@@ -174,66 +174,368 @@ async function startServer() {
 
   app.use(express.json({ limit: '2mb' }));
 
-  const devVaultStore = new Map<
-    string,
-    { profiles: unknown[]; activeProfileId: string | null; updatedAt: string }
-  >();
-  const devAuthCache = new Map<string, { sub: string; expiresAt: number }>();
+  interface DevVerifiedIdentity {
+    sub: string;
+    legacyAuth0Sub: string | null;
+    email: string | null;
+    vzMail: string | null;
+    name: string | null;
+  }
 
-  async function resolveAuth0Sub(req: Request): Promise<string | null> {
+  interface DevVaultRecord {
+    sub: string;
+    legacyAuth0Sub: string | null;
+    userEmail: string | null;
+    profiles: unknown[];
+    activeProfileId: string | null;
+    updatedAt: string;
+  }
+
+  const devVaultStore = new Map<string, DevVaultRecord>();
+  const devAuthCache = new Map<string, { identity: DevVerifiedIdentity; expiresAt: number }>();
+  let devJwksCache: { issuer: string; keys: Array<JsonWebKey & { kid?: string; alg?: string }>; expiresAt: number } | null = null;
+
+  function resolveDevAccountsIssuer(): string {
+    const raw = (
+      process.env.VZ_ACCOUNTS_ISSUER ||
+      process.env.VITE_VZ_ACCOUNTS_ISSUER ||
+      process.env.AUTH0_DOMAIN ||
+      'https://accounts.vz.gay'
+    ).trim();
+    const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'accounts.vz.gay' || parsed.hostname.endsWith('.vz.gay'))
+      ) {
+        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+      }
+    } catch {
+      // fallback below
+    }
+    return 'https://accounts.vz.gay';
+  }
+
+  function constantTimeEqualSecret(a: string, b: string): boolean {
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    if (bufA.length === 0 || bufA.length !== bufB.length) {
+      // Compare dummy buffer of equal length to avoid short-circuit timing leakage
+      const dummy = Buffer.alloc(Math.max(1, bufB.length));
+      if (bufB.length > 0) crypto.timingSafeEqual(dummy, bufB);
+      return false;
+    }
+    return crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  function decodeDevJwtPart<T>(part: string): T | null {
+    try {
+      const json = Buffer.from(part, 'base64url').toString('utf8');
+      return JSON.parse(json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadDevJwksKeys(issuer: string, forceRefresh = false) {
+    if (!forceRefresh && devJwksCache && devJwksCache.issuer === issuer && devJwksCache.expiresAt > Date.now()) {
+      return devJwksCache.keys;
+    }
+    const res = await fetch(`${issuer}/.well-known/jwks.json`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`JWKS_${res.status}`);
+    const payload = (await res.json()) as { keys?: Array<JsonWebKey & { kid?: string; alg?: string }> };
+    const keys = Array.isArray(payload.keys) ? payload.keys : [];
+    devJwksCache = { issuer, keys, expiresAt: Date.now() + 5 * 60_000 };
+    return keys;
+  }
+
+  async function verifyDevJwtAgainstJwks(token: string, issuer: string): Promise<{
+    valid: boolean;
+    claims?: Record<string, unknown>;
+    jwksUnavailable?: boolean;
+  }> {
+    const parts = token.split('.');
+    if (parts.length !== 3) return { valid: false };
+    const header = decodeDevJwtPart<{ alg?: string; kid?: string }>(parts[0]);
+    const payload = decodeDevJwtPart<Record<string, unknown>>(parts[1]);
+    if (!header || !payload) return { valid: false };
+    const alg = header.alg || '';
+    if (alg !== 'ES256' && alg !== 'RS256') return { valid: false };
+
+    const tokenIss = typeof payload.iss === 'string' ? payload.iss.trim().replace(/\/+$/, '') : '';
+    if (!tokenIss || tokenIss !== issuer) return { valid: false };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exp = Number(payload.exp);
+    if (!Number.isFinite(exp) || exp <= nowSec - 30) return { valid: false };
+    if (payload.nbf !== undefined && Number(payload.nbf) > nowSec + 30) return { valid: false };
+    if (typeof payload.sub !== 'string' || !payload.sub.trim()) return { valid: false };
+
+    let keys: Array<JsonWebKey & { kid?: string; alg?: string }>;
+    try {
+      keys = await loadDevJwksKeys(issuer, false);
+    } catch {
+      return { valid: false, jwksUnavailable: true };
+    }
+
+    if (header.kid && !keys.some((k) => k.kid === header.kid)) {
+      try {
+        keys = await loadDevJwksKeys(issuer, true);
+      } catch {
+        // ignore
+      }
+    }
+
+    const candidates = header.kid ? keys.filter((k) => k.kid === header.kid) : keys;
+    const pool = candidates.length > 0 ? candidates : keys;
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const sigBytes = new Uint8Array(Buffer.from(parts[2], 'base64url'));
+    const subtle = crypto.webcrypto.subtle;
+
+    for (const jwk of pool) {
+      try {
+        if (alg === 'ES256' && jwk.kty === 'EC') {
+          const key = await subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+          if (await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sigBytes, signingInput)) {
+            return { valid: true, claims: payload };
+          }
+        } else if (alg === 'RS256' && jwk.kty === 'RSA') {
+          const key = await subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+          if (await subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, signingInput)) {
+            return { valid: true, claims: payload };
+          }
+        }
+      } catch {
+        // try next key
+      }
+    }
+    return { valid: false };
+  }
+
+  function extractDevIdentity(claims: Record<string, unknown>): DevVerifiedIdentity | null {
+    const sub = typeof claims.sub === 'string' ? claims.sub.trim() : '';
+    if (!sub) return null;
+    const legacy =
+      (typeof claims.legacy_auth0_sub === 'string' && claims.legacy_auth0_sub.trim()) ||
+      (typeof claims.legacyAuth0Sub === 'string' && claims.legacyAuth0Sub.trim()) ||
+      null;
+    const email =
+      typeof claims.email === 'string' && claims.email.includes('@')
+        ? claims.email.trim().toLowerCase()
+        : null;
+    const vzMail =
+      typeof claims.vz_mail === 'string' && claims.vz_mail.includes('@')
+        ? claims.vz_mail.trim().toLowerCase()
+        : null;
+    const name =
+      (typeof claims.name === 'string' && claims.name.trim()) ||
+      (typeof claims.preferred_username === 'string' && claims.preferred_username.trim()) ||
+      null;
+    return {
+      sub,
+      legacyAuth0Sub: legacy && legacy !== sub ? legacy : null,
+      email,
+      vzMail,
+      name,
+    };
+  }
+
+  async function resolveVerifiedIdentity(req: Request): Promise<DevVerifiedIdentity | null> {
     const authHeader = String(req.headers.authorization || '');
     if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
     const token = authHeader.slice(7).trim();
     if (!token) return null;
 
-    const auth0Domain =
-      process.env.VITE_AUTH0_DOMAIN || process.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-    const cacheKey = crypto.createHash('sha256').update(`${auth0Domain}:${token}`).digest('hex');
+    const issuer = resolveDevAccountsIssuer();
+    const cacheKey = crypto.createHash('sha256').update(`${issuer}:v2:${token}`).digest('hex');
     const cached = devAuthCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return cached.sub;
+      return cached.identity;
     }
 
-    const upstream = await fetch(`https://${auth0Domain}/userinfo`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-    });
-    if (!upstream.ok) return null;
-    const data = (await upstream.json()) as { sub?: string };
-    const sub = typeof data.sub === 'string' && data.sub.trim() ? data.sub.trim() : null;
-    if (sub) {
+    const fetchUserinfo = async (): Promise<Record<string, unknown> | null> => {
+      try {
+        const upstream = await fetch(`${issuer}/oauth/userinfo`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        });
+        if (!upstream.ok) return null;
+        return (await upstream.json()) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    };
+
+    let identity: DevVerifiedIdentity | null = null;
+    if (token.split('.').length === 3) {
+      const check = await verifyDevJwtAgainstJwks(token, issuer);
+      if (check.valid && check.claims) {
+        identity = extractDevIdentity(check.claims);
+        if (identity && (!identity.email || !identity.legacyAuth0Sub)) {
+          const ui = await fetchUserinfo();
+          const enriched = ui ? extractDevIdentity(ui) : null;
+          if (enriched && enriched.sub === identity.sub) {
+            identity = {
+              sub: identity.sub,
+              legacyAuth0Sub: identity.legacyAuth0Sub || enriched.legacyAuth0Sub,
+              email: identity.email || enriched.email,
+              vzMail: identity.vzMail || enriched.vzMail,
+              name: identity.name || enriched.name,
+            };
+          }
+        }
+      } else if (check.jwksUnavailable) {
+        const ui = await fetchUserinfo();
+        if (ui) identity = extractDevIdentity(ui);
+      } else {
+        return null;
+      }
+    } else {
+      const ui = await fetchUserinfo();
+      if (ui) identity = extractDevIdentity(ui);
+    }
+
+    if (identity) {
       if (devAuthCache.size >= 500) {
         const firstKey = devAuthCache.keys().next().value;
         if (firstKey) devAuthCache.delete(firstKey);
       }
-      devAuthCache.set(cacheKey, { sub, expiresAt: Date.now() + 120_000 });
+      devAuthCache.set(cacheKey, { identity, expiresAt: Date.now() + 120_000 });
     }
-    return sub;
+    return identity;
   }
+
+  async function resolveAuth0Sub(req: Request): Promise<string | null> {
+    const id = await resolveVerifiedIdentity(req);
+    return id ? id.sub : null;
+  }
+
+  app.post('/api/auth/token', async (req: Request, res: Response) => {
+    try {
+      const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+      const codeVerifier =
+        typeof req.body?.code_verifier === 'string' ? req.body.code_verifier.trim() : '';
+      const redirectUri =
+        typeof req.body?.redirect_uri === 'string' ? req.body.redirect_uri.trim() : '';
+      const clientId =
+        (typeof req.body?.client_id === 'string' && req.body.client_id.trim()) ||
+        process.env.VZ_OIDC_CLIENT_ID ||
+        'vzfiles';
+
+      if (!code || !codeVerifier || !redirectUri) {
+        res.status(400).json({ error: 'code, code_verifier, and redirect_uri are required' });
+        return;
+      }
+
+      const issuer = resolveDevAccountsIssuer();
+      const tokenRes = await fetch(`${issuer}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier,
+        }),
+      });
+      const tokenPayload = (await tokenRes.json().catch(() => ({}))) as {
+        access_token?: string;
+        id_token?: string;
+        expires_in?: number;
+        token_type?: string;
+        scope?: string;
+        error?: string;
+      };
+      if (!tokenRes.ok || !tokenPayload.access_token) {
+        res.status(tokenRes.status >= 400 ? tokenRes.status : 400).json({
+          error: tokenPayload.error || 'token_exchange_failed',
+        });
+        return;
+      }
+
+      let user: Record<string, unknown> | null = null;
+      try {
+        const uiRes = await fetch(`${issuer}/oauth/userinfo`, {
+          headers: { Authorization: `Bearer ${tokenPayload.access_token}`, Accept: 'application/json' },
+        });
+        if (uiRes.ok) {
+          user = (await uiRes.json().catch(() => null)) as Record<string, unknown> | null;
+        }
+      } catch {
+        // ignore transient userinfo failure
+      }
+
+      res.json({
+        access_token: tokenPayload.access_token,
+        id_token: tokenPayload.id_token || null,
+        token_type: tokenPayload.token_type || 'Bearer',
+        expires_in: Number(tokenPayload.expires_in) || 3600,
+        scope: tokenPayload.scope || 'openid profile email',
+        user,
+      });
+    } catch {
+      res.status(502).json({ error: 'auth_upstream_unavailable' });
+    }
+  });
 
   app.get('/api/vault', async (req: Request, res: Response) => {
     try {
-      const sub = await resolveAuth0Sub(req);
-      if (!sub) {
+      const identity = await resolveVerifiedIdentity(req);
+      if (!identity) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
-      const existing = devVaultStore.get(sub);
+
+      const primary = devVaultStore.get(identity.sub);
+      if (primary) {
+        res.json({
+          synced: true,
+          backend: 'dev-memory',
+          profiles: primary.profiles,
+          activeProfileId: primary.activeProfileId,
+          updatedAt: primary.updatedAt,
+          migratedFromLegacy: false,
+        });
+        return;
+      }
+
+      // Dual-identity lookup via legacy_auth0_sub or email
+      let legacyMatch: DevVaultRecord | undefined;
+      if (identity.legacyAuth0Sub) {
+        legacyMatch = devVaultStore.get(identity.legacyAuth0Sub);
+      }
+      if (!legacyMatch && (identity.email || identity.vzMail)) {
+        for (const rec of devVaultStore.values()) {
+          if (
+            rec.userEmail &&
+            (rec.userEmail === identity.email || rec.userEmail === identity.vzMail)
+          ) {
+            legacyMatch = rec;
+            break;
+          }
+        }
+      }
+
       res.json({
         synced: true,
         backend: 'dev-memory',
-        profiles: existing?.profiles ?? [],
-        activeProfileId: existing?.activeProfileId ?? null,
-        updatedAt: existing?.updatedAt ?? null,
+        profiles: legacyMatch?.profiles ?? [],
+        activeProfileId: legacyMatch?.activeProfileId ?? null,
+        updatedAt: legacyMatch?.updatedAt ?? null,
+        migratedFromLegacy: Boolean(legacyMatch),
       });
     } catch {
-      res.status(502).json({ error: 'Failed to verify Auth0 session' });
+      res.status(502).json({ error: 'Failed to verify Akun VZ session' });
     }
   });
 
   app.put('/api/vault', async (req: Request, res: Response) => {
     try {
-      const sub = await resolveAuth0Sub(req);
-      if (!sub) {
+      const identity = await resolveVerifiedIdentity(req);
+      if (!identity) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -241,7 +543,14 @@ async function startServer() {
       const activeProfileId =
         typeof req.body?.activeProfileId === 'string' ? req.body.activeProfileId : null;
       const updatedAt = new Date().toISOString();
-      devVaultStore.set(sub, { profiles, activeProfileId, updatedAt });
+      devVaultStore.set(identity.sub, {
+        sub: identity.sub,
+        legacyAuth0Sub: identity.legacyAuth0Sub,
+        userEmail: identity.email || identity.vzMail || null,
+        profiles,
+        activeProfileId,
+        updatedAt,
+      });
       res.json({ synced: true, backend: 'dev-memory', updatedAt });
     } catch {
       res.status(502).json({ error: 'Failed to sync vault' });
@@ -658,6 +967,162 @@ async function startServer() {
     } catch {
       res.status(502).json({ error: 'Failed to delete transfer history' });
     }
+  });
+
+  function formatDevReadableBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let idx = 0;
+    let val = bytes;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    if (idx === 0) return `${Math.round(val)} B`;
+    return `${val >= 10 ? Math.round(val) : Number(val.toFixed(1))} ${units[idx]}`;
+  }
+
+  // Strictly read-only internal summary endpoint (mirrors functions/internal/v1/user-summary.ts)
+  app.get('/internal/v1/user-summary', (req: Request, res: Response) => {
+    const expectedSecret = (process.env.INTERNAL_RPC_SECRET || '').trim();
+    if (!expectedSecret) {
+      res.status(503).json({ ok: false, error: 'INTERNAL_RPC_NOT_CONFIGURED' });
+      return;
+    }
+
+    const providedSecret = String(req.headers['x-vz-internal-secret'] || '');
+    if (!providedSecret || !constantTimeEqualSecret(providedSecret, expectedSecret)) {
+      res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+      return;
+    }
+
+    const normalizeHdr = (val: unknown, maxLen = 255): string =>
+      typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+    const normalizeEmailHdr = (val: unknown): string => {
+      const s = normalizeHdr(val, 255).toLowerCase();
+      return s && s.includes('@') ? s : '';
+    };
+
+    const userSub = normalizeHdr(req.headers['x-vz-user-sub'], 200);
+    const legacySub = normalizeHdr(req.headers['x-vz-legacy-sub'], 200);
+    const userEmail = normalizeEmailHdr(req.headers['x-vz-user-email']);
+    const vzMail = normalizeEmailHdr(
+      req.headers['x-vz-mail'] || req.headers['x-vz-user-vzmail']
+    );
+
+    const subCandidates = Array.from(new Set([userSub, legacySub].filter(Boolean)));
+    const emailCandidates = Array.from(new Set([userEmail, vzMail].filter(Boolean)));
+
+    if (subCandidates.length === 0 && emailCandidates.length === 0) {
+      res.status(400).json({ ok: false, error: 'USER_IDENTITY_REQUIRED' });
+      return;
+    }
+
+    let lastActivityAt: string | null = null;
+    const pickLatest = (candidate: string | null | undefined) => {
+      if (!candidate) return;
+      const ms = Date.parse(candidate);
+      if (!Number.isFinite(ms)) return;
+      const iso = new Date(ms).toISOString();
+      if (!lastActivityAt || iso > lastActivityAt) {
+        lastActivityAt = iso;
+      }
+    };
+
+    // Read-only scan of devVaultStore
+    const seenProfiles = new Set<string>();
+    for (const rec of devVaultStore.values()) {
+      const matchesSub =
+        subCandidates.includes(rec.sub) ||
+        (Boolean(rec.legacyAuth0Sub) && subCandidates.includes(rec.legacyAuth0Sub!));
+      const matchesEmail =
+        Boolean(rec.userEmail) && emailCandidates.includes(rec.userEmail!.toLowerCase());
+      if (!matchesSub && !matchesEmail) continue;
+
+      pickLatest(rec.updatedAt);
+      for (const entry of rec.profiles) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const key =
+          (typeof obj.id === 'string' && obj.id) ||
+          (typeof obj.userHash === 'string' && obj.userHash) ||
+          '';
+        if (key) seenProfiles.add(key);
+      }
+    }
+
+    // Read-only scan of devHistoryStore (never mutates store)
+    const seenHashes = new Set<string>();
+    let activeFileCount = 0;
+    let totalBytes = 0;
+    for (const candidateSub of subCandidates) {
+      const bucket = devHistoryStore.get(candidateSub);
+      if (!bucket) continue;
+      pickLatest(bucket.updatedAt);
+      for (const item of bucket.items) {
+        if (!item.hash || item.deletedAt || seenHashes.has(item.hash)) continue;
+        seenHashes.add(item.hash);
+        activeFileCount += 1;
+        totalBytes += Math.max(0, Number(item.size) || 0);
+        pickLatest(item.createdAt);
+      }
+    }
+
+    const vaultProfileCount = seenProfiles.size;
+    const itemCount = activeFileCount > 0 ? activeFileCount : vaultProfileCount;
+    const hasActivity = activeFileCount > 0 || vaultProfileCount > 0;
+    const formattedSize = formatDevReadableBytes(totalBytes);
+
+    const headlineId =
+      activeFileCount > 0
+        ? `${activeFileCount} berkas sementara aktif`
+        : vaultProfileCount > 0
+          ? `${vaultProfileCount} profil Brankas aktif`
+          : 'Belum ada berkas sementara aktif';
+
+    const headlineEn =
+      activeFileCount > 0
+        ? `${activeFileCount} active temporary ${activeFileCount === 1 ? 'file' : 'files'}`
+        : vaultProfileCount > 0
+          ? `${vaultProfileCount} active Vault ${vaultProfileCount === 1 ? 'profile' : 'profiles'}`
+          : 'No active temporary files yet';
+
+    const highlights = [
+      {
+        label: 'Berkas aktif',
+        labelId: 'Berkas aktif',
+        labelEn: 'Active files',
+        value: String(activeFileCount),
+      },
+      {
+        label: 'Ruang terpakai',
+        labelId: 'Ruang terpakai',
+        labelEn: 'Storage used',
+        value: formattedSize,
+      },
+    ];
+
+    if (vaultProfileCount > 0) {
+      highlights.push({
+        label: 'Profil Brankas',
+        labelId: 'Profil Brankas',
+        labelEn: 'Vault profiles',
+        value: String(vaultProfileCount),
+      });
+    }
+
+    res.json({
+      ok: true,
+      serviceId: 'vzfiles',
+      status: 'active',
+      hasActivity,
+      headline: headlineId,
+      summaryId: headlineId,
+      summaryEn: headlineEn,
+      itemCount,
+      lastActivityAt,
+      highlights,
+    });
   });
 
   app.get('/api/viking/get-server', async (_req: Request, res: Response) => {

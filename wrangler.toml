@@ -7,7 +7,8 @@ pages_build_output_dir = "dist"
 APP_DOMAIN = "files.vz.gay"
 ALT_DOMAIN = "file.vz.gay"
 PORTAL_DOMAIN = "vz.gay"
-AUTH0_DOMAIN = "accounts.vz.gay"
+VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
+VZ_OIDC_CLIENT_ID = "vzfiles"
 ACCOUNT_DASHBOARD_URL = "https://myaccount.vz.gay"
 SPONSOR_DOMAIN = "jajanserver.com"
 COMPANY_NAME = "PT Galeri Langkah Bahagia Yuwana"
@@ -16,9 +17,14 @@ FILE_SPONSOR_DOMAIN = "vikingfiles.com"
 VIKINGFILE_API_URL = "https://vikingfile.com/api"
 
 # Penting / Important:
-# Selama wrangler.toml ada di root repo, Cloudflare Pages mengunci tombol "+ Add" Bindings di Dashboard.
-# Aktifkan salah satu blok di bawah (D1 ATAU KV) lalu isi ID resource Anda sebelum push ke GitHub,
-# atau hapus file wrangler.toml jika ingin mengatur semua binding lewat UI Dashboard Cloudflare Pages.
+# - Set secret INTERNAL_RPC_SECRET via Cloudflare Dashboard / Wrangler (`npx wrangler pages secret put INTERNAL_RPC_SECRET`)
+#   untuk autentikasi endpoint internal GET /internal/v1/user-summary dari myaccount.vz.gay (vzdashboard).
+# - Aktifkan [[services]] VZACCOUNTS di bawah setelah worker `vzaccounts` aktif di akun Cloudflare Anda
+#   agar verifikasi JWKS dan token OIDC berjalan zero-latency via Service Binding.
+#
+# [[services]]
+# binding = "VZACCOUNTS"
+# service = "vzaccounts"
 #
 [[d1_databases]]
 binding = "DB"

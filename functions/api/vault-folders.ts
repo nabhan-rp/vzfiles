@@ -1,4 +1,8 @@
-import { jsonResponse, resolveVerifiedSub } from '../lib/auth';
+import {
+  buildIdentityCandidateSubs,
+  jsonResponse,
+  resolveVerifiedIdentity,
+} from '../lib/auth';
 import type { D1Database, PagesFunction } from '../types';
 
 const MAX_FOLDERS_PER_PROFILE = 256;
@@ -65,26 +69,29 @@ function sanitizeFolderPath(raw: unknown): string {
 
 async function listD1FoldersByProfile(
   db: D1Database,
-  sub: string,
+  subs: string[],
   profileId?: string
 ): Promise<Record<string, string[]>> {
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
+
   const result = profileId
     ? await db
         .prepare(
-          `SELECT profile_id, path FROM user_vault_folders
-           WHERE sub = ? AND profile_id = ?
+          `SELECT DISTINCT profile_id, path FROM user_vault_folders
+           WHERE sub IN (?, ?) AND profile_id = ?
            ORDER BY path ASC
            LIMIT ?`
         )
-        .bind(sub, profileId, MAX_FOLDERS_PER_PROFILE)
+        .bind(sub0, sub1, profileId, MAX_FOLDERS_PER_PROFILE)
         .all<VaultFolderRow>()
     : await db
         .prepare(
-          `SELECT profile_id, path FROM user_vault_folders
-           WHERE sub = ?
+          `SELECT DISTINCT profile_id, path FROM user_vault_folders
+           WHERE sub IN (?, ?)
            ORDER BY profile_id ASC, path ASC`
         )
-        .bind(sub)
+        .bind(sub0, sub1)
         .all<VaultFolderRow>();
 
   const map: Record<string, string[]> = {};
@@ -93,7 +100,7 @@ async function listD1FoldersByProfile(
     const cleanPid = sanitizeProfileId(row.profile_id);
     if (!cleanPath || !cleanPid) continue;
     if (!map[cleanPid]) map[cleanPid] = [];
-    if (map[cleanPid].length < MAX_FOLDERS_PER_PROFILE) {
+    if (map[cleanPid].length < MAX_FOLDERS_PER_PROFILE && !map[cleanPid].includes(cleanPath)) {
       map[cleanPid].push(cleanPath);
     }
   }
@@ -121,11 +128,11 @@ function normalizeKvFoldersMap(stored: KvVaultFoldersPayload | null): Record<str
 }
 
 export const onRequestGet: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const subs = buildIdentityCandidateSubs(identity);
 
   const url = new URL(context.request.url);
   const profileId = sanitizeProfileId(url.searchParams.get('profileId') || '');
@@ -135,7 +142,7 @@ export const onRequestGet: PagesFunction = async (context) => {
       await ensureVaultFoldersTable(context.env.DB);
       const foldersByProfile = await listD1FoldersByProfile(
         context.env.DB,
-        sub,
+        subs,
         profileId || undefined
       );
       return jsonResponse({
@@ -151,18 +158,28 @@ export const onRequestGet: PagesFunction = async (context) => {
 
   if (context.env.PORTAL_KV) {
     try {
-      const stored = (await context.env.PORTAL_KV.get(
-        `vault_folders:${sub}`,
-        'json'
-      )) as KvVaultFoldersPayload | null;
-      const allMap = normalizeKvFoldersMap(stored);
-      const foldersByProfile = profileId
-        ? { [profileId]: allMap[profileId] || [] }
-        : allMap;
+      for (const candidateSub of subs) {
+        const stored = (await context.env.PORTAL_KV.get(
+          `vault_folders:${candidateSub}`,
+          'json'
+        )) as KvVaultFoldersPayload | null;
+        if (stored) {
+          const allMap = normalizeKvFoldersMap(stored);
+          const foldersByProfile = profileId
+            ? { [profileId]: allMap[profileId] || [] }
+            : allMap;
+          return jsonResponse({
+            synced: true,
+            backend: 'kv',
+            foldersByProfile,
+            maxPerProfile: MAX_FOLDERS_PER_PROFILE,
+          });
+        }
+      }
       return jsonResponse({
         synced: true,
         backend: 'kv',
-        foldersByProfile,
+        foldersByProfile: {},
         maxPerProfile: MAX_FOLDERS_PER_PROFILE,
       });
     } catch {
@@ -179,11 +196,12 @@ export const onRequestGet: PagesFunction = async (context) => {
 };
 
 export const onRequestPost: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const sub = identity.sub;
+  const subs = buildIdentityCandidateSubs(identity);
 
   const body = (await context.request.json().catch(() => ({}))) as {
     profileId?: unknown;
@@ -225,7 +243,6 @@ export const onRequestPost: PagesFunction = async (context) => {
           .run();
       }
 
-      // Enforce per-profile cap keeping newest/most recent entries
       await context.env.DB.prepare(
         `DELETE FROM user_vault_folders
          WHERE sub = ? AND profile_id = ?
@@ -239,7 +256,7 @@ export const onRequestPost: PagesFunction = async (context) => {
         .bind(sub, profileId, sub, profileId, MAX_FOLDERS_PER_PROFILE)
         .run();
 
-      const map = await listD1FoldersByProfile(context.env.DB, sub, profileId);
+      const map = await listD1FoldersByProfile(context.env.DB, subs, profileId);
       return jsonResponse({
         synced: true,
         backend: 'd1',
@@ -284,11 +301,14 @@ export const onRequestPost: PagesFunction = async (context) => {
 };
 
 export const onRequestDelete: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const sub = identity.sub;
+  const subs = buildIdentityCandidateSubs(identity);
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
 
   const url = new URL(context.request.url);
   const profileId = sanitizeProfileId(url.searchParams.get('profileId') || '');
@@ -307,21 +327,21 @@ export const onRequestDelete: PagesFunction = async (context) => {
       await ensureVaultFoldersTable(context.env.DB);
       if (clearProfile) {
         await context.env.DB.prepare(
-          'DELETE FROM user_vault_folders WHERE sub = ? AND profile_id = ?'
+          'DELETE FROM user_vault_folders WHERE sub IN (?, ?) AND profile_id = ?'
         )
-          .bind(sub, profileId)
+          .bind(sub0, sub1, profileId)
           .run();
       } else {
         const prefixLike = `${folderPath}/%`;
         await context.env.DB.prepare(
           `DELETE FROM user_vault_folders
-           WHERE sub = ? AND profile_id = ? AND (path = ? OR path LIKE ?)`
+           WHERE sub IN (?, ?) AND profile_id = ? AND (path = ? OR path LIKE ?)`
         )
-          .bind(sub, profileId, folderPath, prefixLike)
+          .bind(sub0, sub1, profileId, folderPath, prefixLike)
           .run();
       }
 
-      const map = await listD1FoldersByProfile(context.env.DB, sub, profileId);
+      const map = await listD1FoldersByProfile(context.env.DB, subs, profileId);
       return jsonResponse({
         synced: true,
         backend: 'd1',

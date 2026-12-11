@@ -1,4 +1,8 @@
-import { jsonResponse, resolveVerifiedSub } from '../lib/auth';
+import {
+  buildIdentityCandidateSubs,
+  jsonResponse,
+  resolveVerifiedIdentity,
+} from '../lib/auth';
 import type { D1Database, PagesFunction } from '../types';
 
 const MAX_HISTORY_ITEMS = 1024;
@@ -21,6 +25,7 @@ interface SanitizedHistoryItem {
 }
 
 interface HistoryRow {
+  sub?: string;
   hash: string;
   name: string;
   size: number;
@@ -62,7 +67,6 @@ async function ensureHistoryTable(db: D1Database): Promise<void> {
     )
     .run();
 
-  // Zero-downtime auto-upgrade for existing v1.0.1 tables missing deleted_at
   try {
     const info = await db.prepare('PRAGMA table_info(user_transfer_history)').all<TableInfoRow>();
     const hasDeletedAt = (info.results || []).some((col) => col.name === 'deleted_at');
@@ -183,14 +187,16 @@ function mapRowToItem(row: HistoryRow): SanitizedHistoryItem {
   };
 }
 
-async function purgeExpiredD1Trash(db: D1Database, sub: string): Promise<void> {
+async function purgeExpiredD1Trash(db: D1Database, subs: string[]): Promise<void> {
   const cutoffIso = getTrashCutoffIso();
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
   await db
     .prepare(
       `DELETE FROM user_transfer_history
-       WHERE sub = ? AND deleted_at IS NOT NULL AND deleted_at <= ?`
+       WHERE sub IN (?, ?) AND deleted_at IS NOT NULL AND deleted_at <= ?`
     )
-    .bind(sub, cutoffIso)
+    .bind(sub0, sub1, cutoffIso)
     .run();
 }
 
@@ -230,33 +236,60 @@ async function trimD1TrashCap(db: D1Database, sub: string): Promise<void> {
 
 async function listD1Buckets(
   db: D1Database,
-  sub: string
+  subs: string[]
 ): Promise<{ items: SanitizedHistoryItem[]; trash: SanitizedHistoryItem[] }> {
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
+
   const activeRes = await db
     .prepare(
-      `SELECT hash, name, size, url, source_type, is_anonymous, profile_id, profile_label, path, created_at, deleted_at
+      `SELECT sub, hash, name, size, url, source_type, is_anonymous, profile_id, profile_label, path, created_at, deleted_at
        FROM user_transfer_history
-       WHERE sub = ? AND deleted_at IS NULL
+       WHERE sub IN (?, ?) AND deleted_at IS NULL
        ORDER BY created_at DESC
        LIMIT ?`
     )
-    .bind(sub, MAX_HISTORY_ITEMS)
+    .bind(sub0, sub1, MAX_HISTORY_ITEMS)
     .all<HistoryRow>();
 
   const trashRes = await db
     .prepare(
-      `SELECT hash, name, size, url, source_type, is_anonymous, profile_id, profile_label, path, created_at, deleted_at
+      `SELECT sub, hash, name, size, url, source_type, is_anonymous, profile_id, profile_label, path, created_at, deleted_at
        FROM user_transfer_history
-       WHERE sub = ? AND deleted_at IS NOT NULL
+       WHERE sub IN (?, ?) AND deleted_at IS NOT NULL
        ORDER BY deleted_at DESC
        LIMIT ?`
     )
-    .bind(sub, MAX_HISTORY_ITEMS)
+    .bind(sub0, sub1, MAX_HISTORY_ITEMS)
     .all<HistoryRow>();
 
+  // Deduplicate by hash across new sub and legacy Auth0 sub (preferring primary sub or newest entry)
+  const activeMap = new Map<string, SanitizedHistoryItem>();
+  for (const row of activeRes.results || []) {
+    const item = mapRowToItem(row);
+    const existing = activeMap.get(item.hash);
+    if (!existing || row.sub === sub0) {
+      activeMap.set(item.hash, item);
+    }
+  }
+
+  const trashMap = new Map<string, SanitizedHistoryItem>();
+  for (const row of trashRes.results || []) {
+    const item = mapRowToItem(row);
+    if (activeMap.has(item.hash)) continue;
+    const existing = trashMap.get(item.hash);
+    if (!existing || row.sub === sub0) {
+      trashMap.set(item.hash, item);
+    }
+  }
+
   return {
-    items: (activeRes.results || []).map(mapRowToItem),
-    trash: (trashRes.results || []).map(mapRowToItem),
+    items: Array.from(activeMap.values())
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, MAX_HISTORY_ITEMS),
+    trash: Array.from(trashMap.values())
+      .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''))
+      .slice(0, MAX_HISTORY_ITEMS),
   };
 }
 
@@ -294,17 +327,17 @@ function normalizeKvBuckets(stored: KvHistoryPayload | null): {
 }
 
 export const onRequestGet: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const subs = buildIdentityCandidateSubs(identity);
 
   if (context.env.DB) {
     try {
       await ensureHistoryTable(context.env.DB);
-      await purgeExpiredD1Trash(context.env.DB, sub);
-      const { items, trash } = await listD1Buckets(context.env.DB, sub);
+      await purgeExpiredD1Trash(context.env.DB, subs);
+      const { items, trash } = await listD1Buckets(context.env.DB, subs);
       return jsonResponse({
         synced: true,
         backend: 'd1',
@@ -321,19 +354,32 @@ export const onRequestGet: PagesFunction = async (context) => {
 
   if (context.env.PORTAL_KV) {
     try {
-      const stored = (await context.env.PORTAL_KV.get(
-        `history:${sub}`,
-        'json'
-      )) as KvHistoryPayload | null;
-      const { items, trash } = normalizeKvBuckets(stored);
+      for (const candidateSub of subs) {
+        const stored = (await context.env.PORTAL_KV.get(
+          `history:${candidateSub}`,
+          'json'
+        )) as KvHistoryPayload | null;
+        if (stored) {
+          const { items, trash } = normalizeKvBuckets(stored);
+          return jsonResponse({
+            synced: true,
+            backend: 'kv',
+            items,
+            trash,
+            maxItems: MAX_HISTORY_ITEMS,
+            retentionDays: RECYCLE_BIN_RETENTION_DAYS,
+            updatedAt: stored.updatedAt ?? null,
+          });
+        }
+      }
       return jsonResponse({
         synced: true,
         backend: 'kv',
-        items,
-        trash,
+        items: [],
+        trash: [],
         maxItems: MAX_HISTORY_ITEMS,
         retentionDays: RECYCLE_BIN_RETENTION_DAYS,
-        updatedAt: stored?.updatedAt ?? null,
+        updatedAt: null,
       });
     } catch {
       // Fall through
@@ -351,11 +397,12 @@ export const onRequestGet: PagesFunction = async (context) => {
 };
 
 export const onRequestPost: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const sub = identity.sub;
+  const subs = buildIdentityCandidateSubs(identity);
 
   const body = (await context.request.json().catch(() => ({}))) as {
     item?: unknown;
@@ -393,7 +440,7 @@ export const onRequestPost: PagesFunction = async (context) => {
   if (context.env.DB) {
     try {
       await ensureHistoryTable(context.env.DB);
-      await purgeExpiredD1Trash(context.env.DB, sub);
+      await purgeExpiredD1Trash(context.env.DB, subs);
 
       for (const entry of sanitizedActive) {
         await context.env.DB.prepare(
@@ -459,7 +506,7 @@ export const onRequestPost: PagesFunction = async (context) => {
       await trimD1ActiveCap(context.env.DB, sub);
       await trimD1TrashCap(context.env.DB, sub);
 
-      const { items, trash } = await listD1Buckets(context.env.DB, sub);
+      const { items, trash } = await listD1Buckets(context.env.DB, subs);
       return jsonResponse({ synced: true, backend: 'd1', items, trash, updatedAt });
     } catch {
       // Fallback to KV
@@ -513,17 +560,21 @@ export const onRequestPost: PagesFunction = async (context) => {
 };
 
 export const onRequestPatch: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const sub = identity.sub;
+  const subs = buildIdentityCandidateSubs(identity);
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
 
   const body = (await context.request.json().catch(() => ({}))) as {
     action?: string;
     hash?: string;
   };
-  const action = body.action === 'restore-all' ? 'restore-all' : body.action === 'restore' ? 'restore' : '';
+  const action =
+    body.action === 'restore-all' ? 'restore-all' : body.action === 'restore' ? 'restore' : '';
   const targetHash = typeof body.hash === 'string' ? body.hash.trim() : '';
 
   if (!action || (action === 'restore' && !HASH_PATTERN.test(targetHash))) {
@@ -535,24 +586,24 @@ export const onRequestPatch: PagesFunction = async (context) => {
   if (context.env.DB) {
     try {
       await ensureHistoryTable(context.env.DB);
-      await purgeExpiredD1Trash(context.env.DB, sub);
+      await purgeExpiredD1Trash(context.env.DB, subs);
 
       if (action === 'restore-all') {
         await context.env.DB.prepare(
-          'UPDATE user_transfer_history SET deleted_at = NULL WHERE sub = ? AND deleted_at IS NOT NULL'
+          'UPDATE user_transfer_history SET deleted_at = NULL WHERE sub IN (?, ?) AND deleted_at IS NOT NULL'
         )
-          .bind(sub)
+          .bind(sub0, sub1)
           .run();
       } else {
         await context.env.DB.prepare(
-          'UPDATE user_transfer_history SET deleted_at = NULL WHERE sub = ? AND hash = ? AND deleted_at IS NOT NULL'
+          'UPDATE user_transfer_history SET deleted_at = NULL WHERE sub IN (?, ?) AND hash = ? AND deleted_at IS NOT NULL'
         )
-          .bind(sub, targetHash)
+          .bind(sub0, sub1, targetHash)
           .run();
       }
 
       await trimD1ActiveCap(context.env.DB, sub);
-      const { items, trash } = await listD1Buckets(context.env.DB, sub);
+      const { items, trash } = await listD1Buckets(context.env.DB, subs);
       return jsonResponse({ synced: true, backend: 'd1', items, trash, updatedAt });
     } catch {
       // Fallback to KV
@@ -612,11 +663,14 @@ export const onRequestPatch: PagesFunction = async (context) => {
 };
 
 export const onRequestDelete: PagesFunction = async (context) => {
-  const auth0Domain = context.env.AUTH0_DOMAIN || 'accounts.vz.gay';
-  const sub = await resolveVerifiedSub(context, auth0Domain);
-  if (!sub) {
+  const identity = await resolveVerifiedIdentity(context);
+  if (!identity) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
+  const sub = identity.sub;
+  const subs = buildIdentityCandidateSubs(identity);
+  const sub0 = subs[0];
+  const sub1 = subs[1] || sub0;
 
   const url = new URL(context.request.url);
   const queryHash = url.searchParams.get('hash')?.trim() || '';
@@ -633,43 +687,40 @@ export const onRequestDelete: PagesFunction = async (context) => {
   if (context.env.DB) {
     try {
       await ensureHistoryTable(context.env.DB);
-      await purgeExpiredD1Trash(context.env.DB, sub);
+      await purgeExpiredD1Trash(context.env.DB, subs);
 
       if (permanent) {
         if (clearAll) {
-          // Empty Recycle Bin permanently
           await context.env.DB.prepare(
-            'DELETE FROM user_transfer_history WHERE sub = ? AND deleted_at IS NOT NULL'
+            'DELETE FROM user_transfer_history WHERE sub IN (?, ?) AND deleted_at IS NOT NULL'
           )
-            .bind(sub)
+            .bind(sub0, sub1)
             .run();
         } else {
-          // Permanent delete single entry (from Recycle Bin or paired with VikingFile delete)
           await context.env.DB.prepare(
-            'DELETE FROM user_transfer_history WHERE sub = ? AND hash = ?'
+            'DELETE FROM user_transfer_history WHERE sub IN (?, ?) AND hash = ?'
           )
-            .bind(sub, queryHash)
+            .bind(sub0, sub1, queryHash)
             .run();
         }
       } else {
-        // Soft-delete into 14-day Recycle Bin
         if (clearAll) {
           await context.env.DB.prepare(
-            'UPDATE user_transfer_history SET deleted_at = ? WHERE sub = ? AND deleted_at IS NULL'
+            'UPDATE user_transfer_history SET deleted_at = ? WHERE sub IN (?, ?) AND deleted_at IS NULL'
           )
-            .bind(updatedAt, sub)
+            .bind(updatedAt, sub0, sub1)
             .run();
         } else {
           await context.env.DB.prepare(
-            'UPDATE user_transfer_history SET deleted_at = ? WHERE sub = ? AND hash = ? AND deleted_at IS NULL'
+            'UPDATE user_transfer_history SET deleted_at = ? WHERE sub IN (?, ?) AND hash = ? AND deleted_at IS NULL'
           )
-            .bind(updatedAt, sub, queryHash)
+            .bind(updatedAt, sub0, sub1, queryHash)
             .run();
         }
         await trimD1TrashCap(context.env.DB, sub);
       }
 
-      const { items, trash } = await listD1Buckets(context.env.DB, sub);
+      const { items, trash } = await listD1Buckets(context.env.DB, subs);
       return jsonResponse({ synced: true, backend: 'd1', items, trash, updatedAt });
     } catch {
       // Fallback to KV

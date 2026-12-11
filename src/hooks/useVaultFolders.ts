@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAuth0 } from '@auth0/auth0-react';
+import { useVzAuth } from '../context/VzAuthContext';
 import { normalizeVaultFolderPath } from '../lib/vaultFolderTree';
 
 export type VaultFoldersSyncStatus = 'local' | 'syncing' | 'synced' | 'error';
@@ -59,7 +59,7 @@ function writeCachedFoldersForSub(sub: string, foldersByProfile: Record<string, 
 }
 
 export function useVaultFolders() {
-  const { isLoading: authLoading, isAuthenticated, user, getAccessTokenSilently } = useAuth0();
+  const { isLoading: authLoading, isAuthenticated, user, getAccessTokenSilently } = useVzAuth();
   const activeSub = isAuthenticated && user?.sub ? user.sub : null;
 
   const [foldersByProfile, setFoldersByProfile] = useState<Record<string, string[]>>({});

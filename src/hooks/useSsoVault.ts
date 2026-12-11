@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAuth0 } from '@auth0/auth0-react';
 import type { Language } from '../data/i18n';
-import { getAuth0Config } from '../lib/auth0Config';
+import { useVzAuth } from '../context/VzAuthContext';
 
 export interface SsoSession {
   sub: string;
@@ -62,12 +61,11 @@ export function useSsoVault(lang: Language = 'id') {
     isAuthenticated,
     user,
     error: authErrorObj,
+    accountPortalUrl,
     loginWithRedirect,
     logout,
     getAccessTokenSilently,
-  } = useAuth0();
-
-  const { redirectUri, accountPortalUrl } = getAuth0Config();
+  } = useVzAuth();
 
   const [store, setStore] = useState<VaultStore>(() => readVault());
   const [syncStatus, setSyncStatus] = useState<VaultSyncStatus>('local');
@@ -81,20 +79,6 @@ export function useSsoVault(lang: Language = 'id') {
   useEffect(() => {
     writeVault(store);
   }, [store]);
-
-  // Clean up Auth0 callback error parameters from URL if user canceled or login failed
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const url = new URL(window.location.href);
-    if (url.searchParams.has('error') && url.searchParams.has('state')) {
-      setHasAuthError(true);
-      url.searchParams.delete('error');
-      url.searchParams.delete('error_description');
-      url.searchParams.delete('state');
-      const cleaned = `${url.pathname}${url.search}`;
-      window.history.replaceState({}, document.title, cleaned || '/');
-    }
-  }, []);
 
   useEffect(() => {
     if (authErrorObj) {
@@ -162,6 +146,7 @@ export function useSsoVault(lang: Language = 'id') {
           profiles?: VikingHashProfile[];
           activeProfileId?: string | null;
           updatedAt?: string | null;
+          migratedFromLegacy?: boolean;
         };
         if (!data.synced) {
           setSyncStatus('local');
@@ -176,12 +161,15 @@ export function useSsoVault(lang: Language = 'id') {
           const localProfiles = prev.profilesBySub[sub] || [];
           const hasRemoteVault = Boolean(data.updatedAt);
 
-          // Once a cloud vault record exists, treat remote D1 state as authoritative so deletions propagate cleanly
+          // Once a cloud vault record exists, treat remote state as authoritative so deletions propagate cleanly
           if (hasRemoteVault) {
             const nextActive =
               data.activeProfileId && remoteProfiles.some((p) => p.id === data.activeProfileId)
                 ? data.activeProfileId
                 : remoteProfiles[0]?.id ?? null;
+            if (data.migratedFromLegacy && remoteProfiles.length > 0) {
+              pendingMigration = { profiles: remoteProfiles, activeId: nextActive };
+            }
             return {
               ...prev,
               profilesBySub: { ...prev.profilesBySub, [sub]: remoteProfiles },
@@ -190,7 +178,7 @@ export function useSsoVault(lang: Language = 'id') {
             };
           }
 
-          // First-time cloud sync: migrate any local profiles up to D1
+          // First-time cloud sync: migrate any local profiles up to cloud vault
           if (localProfiles.length > 0) {
             const localActive = prev.activeProfileBySub[sub] ?? localProfiles[0]?.id ?? null;
             pendingMigration = { profiles: localProfiles, activeId: localActive };
@@ -218,7 +206,7 @@ export function useSsoVault(lang: Language = 'id') {
     [getAccessTokenSilently, syncPushToCloud]
   );
 
-  // Sync SDK auth state with vault session and initial D1 pull
+  // Sync Akun VZ auth state with vault session and initial cloud pull
   useEffect(() => {
     if (authLoading) return;
 
@@ -233,8 +221,8 @@ export function useSsoVault(lang: Language = 'id') {
           ...prev,
           session: {
             sub,
-            name: user.name || user.nickname || user.email || 'VZ Member',
-            email: user.email || '',
+            name: user.name || user.preferredUsername || user.email || 'VZ Member',
+            email: user.email || user.vzMail || '',
             signedInAt: new Date().toISOString(),
           },
         };
@@ -295,22 +283,20 @@ export function useSsoVault(lang: Language = 'id') {
 
   const buildReturnTo = () => {
     if (typeof window === 'undefined') return '/';
-    const path = window.location.pathname === '/callback' ? '/' : window.location.pathname;
+    const path =
+      window.location.pathname === '/auth/callback' || window.location.pathname === '/callback'
+        ? '/'
+        : window.location.pathname;
     return `${path}${window.location.search}`;
   };
 
   const signIn = useCallback(async () => {
     setHasAuthError(false);
     await loginWithRedirect({
-      authorizationParams: {
-        redirect_uri: redirectUri,
-        ui_locales: lang,
-      },
-      appState: {
-        returnTo: buildReturnTo(),
-      },
+      uiLocales: lang,
+      returnTo: buildReturnTo(),
     });
-  }, [lang, loginWithRedirect, redirectUri]);
+  }, [lang, loginWithRedirect]);
 
   const signOut = useCallback(async () => {
     setStore((prev) => ({ ...prev, session: null }));
@@ -318,12 +304,8 @@ export function useSsoVault(lang: Language = 'id') {
     syncedSubRef.current = null;
     initialSyncDoneRef.current = false;
 
-    await logout({
-      logoutParams: {
-        returnTo: redirectUri,
-      },
-    });
-  }, [logout, redirectUri]);
+    await logout();
+  }, [logout]);
 
   const currentSub = store.session?.sub || null;
   const profiles: VikingHashProfile[] = currentSub ? store.profilesBySub[currentSub] || [] : [];

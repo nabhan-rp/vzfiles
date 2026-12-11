@@ -3,6 +3,8 @@
 
 CREATE TABLE IF NOT EXISTS user_vaults (
   sub TEXT PRIMARY KEY,
+  legacy_auth0_sub TEXT DEFAULT NULL,
+  user_email TEXT DEFAULT NULL COLLATE NOCASE,
   profiles_json TEXT NOT NULL DEFAULT '[]',
   active_profile_id TEXT DEFAULT NULL,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -10,6 +12,12 @@ CREATE TABLE IF NOT EXISTS user_vaults (
 
 CREATE INDEX IF NOT EXISTS idx_user_vaults_updated_at
   ON user_vaults (updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_vaults_legacy_sub
+  ON user_vaults (legacy_auth0_sub);
+
+CREATE INDEX IF NOT EXISTS idx_user_vaults_user_email
+  ON user_vaults (user_email);
 
 CREATE TABLE IF NOT EXISTS user_transfer_history (
   sub TEXT NOT NULL,

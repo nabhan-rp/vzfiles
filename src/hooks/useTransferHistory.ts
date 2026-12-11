@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAuth0 } from '@auth0/auth0-react';
+import { useVzAuth } from '../context/VzAuthContext';
 
 export interface LocalTransferRecord {
   hash: string;
@@ -209,7 +209,7 @@ function mergeTrashRecords(
 }
 
 export function useTransferHistory() {
-  const { isLoading: authLoading, isAuthenticated, user, getAccessTokenSilently } = useAuth0();
+  const { isLoading: authLoading, isAuthenticated, user, getAccessTokenSilently } = useVzAuth();
   const activeSub = isAuthenticated && user?.sub ? user.sub : null;
 
   const [history, setHistory] = useState<LocalTransferRecord[]>(() => loadGuestHistory());
